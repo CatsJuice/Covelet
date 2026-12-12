@@ -126,13 +126,23 @@ export function createHUD(state, actions) {
   }
   function updateInsets() {
     hideHint()
-    const { left, right } = getComputedStyle(hud)
-    const column = hasStatusColumn(innerWidth, innerHeight, parseFloat(left), parseFloat(right))
+    const style = getComputedStyle(hud)
+    const left = parseFloat(style.left),
+      right = parseFloat(style.right)
+    const column = hasStatusColumn(innerWidth, innerHeight, left, right)
     hud.classList.toggle('status-column', column)
+    // Allow for a status column missing from the installed app's viewport.
+    // A larger difference can be a split view or a fold still in progress.
+    if (navigator.standalone) {
+      const gap = window.outerWidth - innerWidth
+      const useWindow = column && gap >= 0 && gap <= Math.max(left, right)
+      document.documentElement.style.minWidth = useWindow ? window.outerWidth + 'px' : ''
+    }
   }
   updateInsets()
   new ResizeObserver(updateInsets).observe(hud)
   window.addEventListener('resize', updateInsets)
+  window.addEventListener('pageshow', updateInsets)
   hud.addEventListener('pointerover', (event) => {
     if (event.pointerType !== 'mouse' || modal.open) return
     const btn = event.target.closest('[data-tip]')

@@ -29,10 +29,35 @@
 * {
   box-sizing: border-box;
 }
+html {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+/* A fixed canvas alone leaves the document at zero height. WebKit can
+   then clip an installed game to a smaller viewport after a fold. */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html {
+    width: 100lvw;
+    height: 100lvh;
+    min-width: 100%;
+    min-height: 100%;
+  }
+}
+body,
+#game {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+}
 body {
   overflow: hidden;
   background: #59c9d2;
-  overscroll-behavior: none;
+}
+#game {
+  display: block;
 }
 canvas {
   touch-action: none;

@@ -200,15 +200,23 @@ export function createScene(canvas) {
     ocean.invalidate()
     revision++
   }
+  let renderWidth = 0,
+    renderHeight = 0
   function resize() {
+    const width = canvas.clientWidth,
+      height = canvas.clientHeight
+    if (!width || !height) return
+    const ratio = min(window.devicePixelRatio, 2, Math.sqrt(4700000 / (width * height)))
+    if (renderWidth === width && renderHeight === height && renderer.getPixelRatio() === ratio) return
+    renderWidth = width
+    renderHeight = height
     if (homeView) Object.assign(view, homePosition())
-    renderer.setPixelRatio(
-      min(window.devicePixelRatio, 2, Math.sqrt(4700000 / (canvas.clientWidth * canvas.clientHeight))),
-    )
-    renderer.setSize(canvas.clientWidth, canvas.clientHeight, false)
+    renderer.setDrawingBufferSize(width, height, ratio)
     updateCamera()
   }
   resize()
+  // WebKit sometimes commits the final CSS size after the window resize event.
+  new ResizeObserver(resize).observe(canvas)
   window.addEventListener('resize', resize)
   function resetView(saved) {
     homeView = !saved || !['yaw', 'pitch', 'x', 'y', 'z', 'zoom'].every((k) => Number.isFinite(saved[k]))
