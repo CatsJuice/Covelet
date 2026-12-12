@@ -35,12 +35,19 @@ export function normalizeUiScale(value) {
   return Math.min(maxScale, Math.max(minScale, Math.round(value / scaleStep) * scaleStep))
 }
 
+// A Duo-style status column occupies only the upper corner. Keep both
+// insets on short/wide phones and on displays with ordinary side cutouts.
+export function hasStatusColumn(width, height, left, right) {
+  return height >= 420 && width / height <= 5 / 3 && Math.min(left, right) === 0 && Math.max(left, right) >= 64
+}
+
 const el = (id) => document.getElementById(id)
 const round = (name, tip, id = name) => `<button type="button" id="${id}" class="circle paper"
     data-tip="${tip}" aria-label="${tip}">${icon(name)}</button>`
 
 export function createHUD(state, actions) {
-  el('hud').innerHTML = `
+  const hud = el('hud')
+  hud.innerHTML = `
     <div class="row left top">
       <button class="location paper" id="where" aria-label="选择海滩" data-tip="切换海滩">
         ${art('island')}
@@ -60,22 +67,24 @@ export function createHUD(state, actions) {
       ${round('sound', '关闭声音')}
       ${round('settings', '设置')}
     </div>
-    <div class="row left bottom">
-      ${round('undo', '撤销  ⌘ Z')}${round('redo', '重做  ⇧ ⌘ Z')}
-    </div>
-    <div class="row bottom right">
-      ${round('home', '复位视角  F')}${round('help', '操作指南')}
-    </div>
-    <div id="dock">
-      <div id="options"></div>
-      <nav class="paper" aria-label="建造工具">${tools
-        .map(
-          ([key, title, tip], i) => `
-        <button class="tool" data-tool="${key}" data-tip="${tip} · ${i + 1}" aria-label="${title}">
-          ${art(key)}<span>${title}</span>
-        </button>`,
-        )
-        .join('')}</nav>
+    <div id="lower">
+      <div class="row left bottom">
+        ${round('undo', '撤销  ⌘ Z')}${round('redo', '重做  ⇧ ⌘ Z')}
+      </div>
+      <div class="row bottom right">
+        ${round('home', '复位视角  F')}${round('help', '操作指南')}
+      </div>
+      <div id="dock">
+        <div id="options"></div>
+        <nav class="paper" aria-label="建造工具">${tools
+          .map(
+            ([key, title, tip], i) => `
+          <button class="tool" data-tool="${key}" data-tip="${tip} · ${i + 1}" aria-label="${title}">
+            ${art(key)}<span>${title}</span>
+          </button>`,
+          )
+          .join('')}</nav>
+      </div>
     </div>
     <div id="toast" role="status"></div><div id="hint" role="tooltip"></div>
     <dialog aria-labelledby="heading" id="modal"></dialog>
@@ -85,7 +94,7 @@ export function createHUD(state, actions) {
     modal = el('modal'),
     tooltip = el('hint')
   function scaleControls(value) {
-    el('hud').style.setProperty('--ui-scale', value / 100)
+    hud.style.setProperty('--ui-scale', value / 100)
     const progress = ((value - minScale) * 100) / (maxScale - minScale)
     modal.style.setProperty('--scale-progress', progress + '%')
   }
@@ -115,7 +124,16 @@ export function createHUD(state, actions) {
     clearTimeout(hintTimer)
     tooltip.classList.remove('show')
   }
-  el('hud').addEventListener('pointerover', (event) => {
+  function updateInsets() {
+    hideHint()
+    const { left, right } = getComputedStyle(hud)
+    const column = hasStatusColumn(innerWidth, innerHeight, parseFloat(left), parseFloat(right))
+    hud.classList.toggle('status-column', column)
+  }
+  updateInsets()
+  new ResizeObserver(updateInsets).observe(hud)
+  window.addEventListener('resize', updateInsets)
+  hud.addEventListener('pointerover', (event) => {
     if (event.pointerType !== 'mouse' || modal.open) return
     const btn = event.target.closest('[data-tip]')
     if (!btn || btn.disabled || btn.contains(event.relatedTarget)) return
@@ -124,18 +142,19 @@ export function createHUD(state, actions) {
       () => {
         const rect = btn.getBoundingClientRect()
         tooltip.textContent = btn.dataset.tip
+        const safe = hud.getBoundingClientRect()
         const width = tooltip.offsetWidth
-        tooltip.style.left =
-          Math.max(8, Math.min(innerWidth - width - 8, rect.left + rect.width / 2 - width / 2)) + 'px'
+        const x = rect.left + (rect.width - width) / 2 - safe.left
+        tooltip.style.left = Math.max(8, Math.min(safe.width - width - 8, x)) + 'px'
         let y = rect.y < innerHeight / 2 ? rect.bottom + 14 : rect.top - tooltip.offsetHeight - 14
         if (dock.contains(btn)) y = dock.getBoundingClientRect().top - tooltip.offsetHeight - 12
-        tooltip.style.top = y + 'px'
+        tooltip.style.top = Math.max(8, Math.min(safe.height - tooltip.offsetHeight - 8, y - safe.top)) + 'px'
         tooltip.classList.add('show')
       },
       performance.now() - lastHintTime < 350 ? 25 : 490,
     )
   })
-  el('hud').addEventListener('pointerout', (event) => {
+  hud.addEventListener('pointerout', (event) => {
     const btn = event.target.closest('[data-tip]')
     if (btn && !btn.contains(event.relatedTarget)) hideHint()
   })
@@ -344,7 +363,7 @@ export function createHUD(state, actions) {
     )
       modal.close()
   })
-  el('hud').addEventListener('click', (e) => {
+  hud.addEventListener('click', (e) => {
     const button = e.target.closest('button')
     if (!button) return
     if (e.detail) button.blur()

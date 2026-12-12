@@ -8,6 +8,11 @@
   --pad: clamp(16px, 2.25vw, 36px);
   --touch: 50px;
   --gap: 12px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-area: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
   font:
     600 15px/1.4 'PingFang SC',
@@ -64,26 +69,47 @@ svg {
   display: block;
   pointer-events: none;
 }
+/* Only the unscaled overlay is inset. The scene and picking use the full viewport. */
+#hud {
+  position: fixed;
+  inset: var(--safe-area);
+  container-type: inline-size;
+  pointer-events: none;
+}
+#lower {
+  position: absolute;
+  inset: auto 0 0;
+  container-type: inline-size;
+}
+#hud.status-column #lower {
+  left: calc(-1 * var(--safe-left));
+  right: calc(-1 * var(--safe-right));
+}
+.row > .paper,
+dialog,
+dialog::backdrop {
+  pointer-events: auto;
+}
 .left {
-  left: max(var(--pad), env(safe-area-inset-left));
+  left: var(--pad);
 }
 .right {
-  right: max(var(--pad), env(safe-area-inset-right));
+  right: var(--pad);
 }
 .top {
-  top: max(var(--pad), env(safe-area-inset-top));
+  top: var(--pad);
 }
 .bottom,
 #dock {
-  bottom: max(var(--pad), env(safe-area-inset-bottom));
+  bottom: var(--pad);
 }
 /* Keep the canvas, dialog and pointer coordinates in viewport pixels. */
 .row,
 #dock {
+  position: absolute;
   zoom: var(--ui-scale, 1);
 }
 .row {
-  position: fixed;
   display: flex;
   align-items: center;
   gap: var(--gap);
@@ -190,9 +216,10 @@ button:disabled svg {
   background: #fff0a0;
 }
 #dock {
-  position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
+  --side-space: calc(var(--pad) + 2 * var(--touch) + var(--gap) + 10px);
+  --nav-space: var(--side-space);
+  left: 0;
+  right: 0;
   display: flex;
   flex-direction: column;
   gap: 15px;
@@ -202,7 +229,8 @@ button:disabled svg {
 nav.paper {
   --tool: clamp(66px, 5.4vw, 83px);
   display: grid;
-  grid-template-columns: repeat(9, var(--tool));
+  grid-template-columns: repeat(9, minmax(0, var(--tool)));
+  max-width: calc(100cqw - 2 * var(--nav-space));
   padding: 8px;
   gap: 4px;
   border-radius: 31px;
@@ -213,6 +241,7 @@ nav.paper {
     0 13px 38px #92612d25;
 }
 .tool {
+  min-width: 0;
   position: relative;
   height: calc(var(--tool) + 3px);
   border-radius: 22px;
@@ -251,7 +280,7 @@ nav.paper {
   gap: 3px;
   overflow: auto;
   align-items: center;
-  max-width: calc(100vw - 32px);
+  max-width: calc(100cqw - 2 * var(--side-space));
   border-radius: 32px;
   padding: 4px;
   scrollbar-width: none;
@@ -297,7 +326,7 @@ nav.paper {
 }
 #hint,
 #toast {
-  position: fixed;
+  position: absolute;
   z-index: 2;
   pointer-events: none;
   opacity: 0;
@@ -307,7 +336,7 @@ nav.paper {
   padding: 9px 15px;
   border-radius: 22px;
   width: max-content;
-  max-width: 90vw;
+  max-width: calc(100% - 16px);
   text-align: center;
   background: #27484dea;
   box-shadow: 0 3px 10px #5330021c;
@@ -315,7 +344,7 @@ nav.paper {
 }
 #toast {
   left: 50%;
-  top: 13%;
+  top: max(13%, 76px);
   font-size: 15px;
   padding: 11px 21px;
   transform: translate(-50%, -6px);
@@ -339,13 +368,16 @@ nav.paper {
 }
 dialog {
   position: fixed;
-  width: min(390px, 92vw);
+  inset: var(--safe-area);
+  margin: auto;
+  width: min(390px, 92vw, calc(100vw - var(--safe-left) - var(--safe-right) - 20px));
   padding: 24px 26px 26px;
   border: 3px solid #fffdf4;
   border-radius: 32px;
   color: var(--ink);
   background: var(--cream);
-  max-height: 88dvh;
+  --height-limit: 88dvh;
+  max-height: min(var(--height-limit), calc(100dvh - var(--safe-top) - var(--safe-bottom) - 24px));
   overflow: auto;
   box-shadow:
     0 5px 0 #e6c39a,
@@ -623,15 +655,12 @@ dd {
     width: 30px;
   }
 }
-@media (max-width: 839px) {
+@container (max-width: 839px) {
   .bottom {
     bottom: 112px;
     flex-direction: column;
     gap: 10px;
     margin: 0;
-  }
-  .choices {
-    max-width: calc(100vw - 145px);
   }
   nav.paper {
     --tool: min(9.96vw, 65px);
@@ -644,6 +673,8 @@ dd {
     width: 76%;
   }
   #dock {
+    --side-space: calc(var(--pad) + var(--touch) + 10px);
+    --nav-space: 8px;
     gap: 12px;
   }
 }
@@ -654,7 +685,7 @@ dd {
     --gap: 6px;
   }
   .top {
-    top: max(15px, env(safe-area-inset-top));
+    top: 15px;
   }
   .top.right {
     padding-top: 4px;
@@ -708,10 +739,9 @@ dd {
     gap: 1px;
   }
   .bottom {
-    bottom: calc(max(var(--pad), env(safe-area-inset-bottom)) + 80px);
+    bottom: calc(var(--pad) + 80px);
   }
   .choices {
-    max-width: calc(100vw - 116px);
     gap: 2px;
   }
   .chip {
@@ -724,7 +754,7 @@ dd {
     font-size: 12px;
   }
 }
-@media (max-width: 360px) {
+@container (max-width: 360px) {
   .location > svg {
     display: none;
   }
@@ -756,13 +786,13 @@ dd {
     scale: 0.8;
   }
   #dock {
+    --nav-space: var(--side-space);
     gap: 8px;
   }
   .bottom {
     bottom: 12px;
   }
   .choices {
-    max-width: 80vw;
     padding: 2px;
   }
   #stars svg {
@@ -858,7 +888,7 @@ dd {
 @media (max-height: 650px) {
   dialog {
     padding: 16px 20px;
-    max-height: 94dvh;
+    --height-limit: 94dvh;
     border-radius: 25px;
   }
   header {
@@ -931,15 +961,14 @@ dd {
     height: 16px;
   }
 }
-@media (max-width: 720px) {
+@container (max-width: 720px) {
+  #toast {
+    top: max(13%, calc(142px * var(--ui-scale, 1)));
+  }
   .row.top.left {
     flex-direction: column;
     align-items: flex-start;
     gap: 12px;
-    pointer-events: none;
-  }
-  .row.top.left > .paper {
-    pointer-events: auto;
   }
   #navigation {
     padding: 3px;

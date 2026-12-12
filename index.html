@@ -4,14 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no" />
     <meta name="theme-color" content="#60d7d1" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="潮汐小筑" />
     <title>潮汐小筑 · Covelet</title>
-    <link rel="icon" href="data:," />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   </head>
   <body style="margin: 0">
     <canvas
       id="game"
       aria-label="可建造沙堡的三维海滩"
-      style="display: block; width: 100vw; height: 100dvh"
+      style="position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh"
     ></canvas>
     <div id="hud"></div>
     <script type="module" src="/src/main.js"></script>

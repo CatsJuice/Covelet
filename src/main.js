@@ -6,6 +6,10 @@ import { createSound } from './sound.js'
 import { createHUD, tools, brushTools, normalizeUiScale } from './hud.js'
 import { beaches, mix } from './terrain.js'
 
+if (import.meta.env.PROD && location.protocol !== 'file:' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('离线缓存不可用', error))
+}
+
 const canvas = document.getElementById('game')
 const game = startScene()
 function startScene() {

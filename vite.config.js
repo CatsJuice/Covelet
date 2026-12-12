@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 // Package the local build as one self-contained WebGL document. All art and
 // sound are procedural, so even file:// needs no network or module fetches.
 export default defineConfig({
+  base: './',
   build: {
     modulePreload: false,
     rollupOptions: { output: { inlineDynamicImports: true } },
