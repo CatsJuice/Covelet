@@ -1,4 +1,4 @@
-import { N, DRY } from './grid.js'
+import { N, DRY, AXIS, MAX_HEIGHT } from './grid.js'
 
 // The original map is aligned exactly with the centre of the new one.
 // Only indices change, so no resampling of the player's edits is needed.
@@ -8,6 +8,36 @@ const SHELF_SIZE = 449
 function cell(i, size) {
   const pad = (N - size) / 2
   return (Math.floor(i / size) + pad) * N + (i % size) + pad
+}
+
+// Old scene saves store terrain, pool surfaces and fixed props as absolute
+// elevations. Depths, compaction and the lift of a flag above its support
+// already follow the bed. Keep the original snapshot usable for undo.
+export function migrateEstuary(data, riverLift) {
+  if (data.coast !== 3 || data.raisedEstuary) return data
+  const { gridSize = LEGACY_SIZE } = data
+  function raisePairs(pairs, ceiling = Infinity) {
+    const raised = pairs.slice()
+    for (let i = 0; i < pairs.length; i += 2) {
+      const row = Math.floor(cell(pairs[i], gridSize) / N)
+      raised[i + 1] = Math.min(ceiling, pairs[i + 1] + Math.round(1000 * riverLift(AXIS[row])))
+    }
+    return raised
+  }
+  function raiseItem(spec) {
+    const item = { ...spec }
+    if (item.deck != null) item.deck += riverLift(item.z)
+    if (item.buried != null) item.buried += riverLift(item.z)
+    if (item.support) item.support = raiseItem(item.support)
+    return item
+  }
+  return {
+    ...data,
+    raisedEstuary: true,
+    edits: raisePairs(data.edits, MAX_HEIGHT * 1000),
+    pools: raisePairs(data.pools ?? []),
+    items: data.items.map(raiseItem),
+  }
 }
 
 export function restorePairs(values, pairs, size, scale) {

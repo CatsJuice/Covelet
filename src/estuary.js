@@ -7,11 +7,25 @@ const smooth = (a, b, x) => {
   return t * t * (3 - 2 * t)
 }
 export const riverX = (z) => -0.35 + 1.48 * sin(0.48 * z + 0.1) + 0.37 * sin(0.89 * z + 0.64)
-// Carry the grade beyond the original headwater so the upper bends flow too.
-export const riverLevel = (z) =>
+const originalLevel = (z) =>
   0.42 * smooth(-2, 18, z) * 0.48 + 0.52 * 0.42 * min(1, max(0, (z + 1) / 17)) + 0.023 * max(0, z - 16)
+
+// Lift the bed, banks and starting water together. The last reach drops
+// steeply into the sea so the bed under the bridge can drain at low tide.
+// Flatten the long upper reach a little to leave room to build at the inlet.
+export const mouthZ = -2
+export const upperReach = 13
+export function riverLift(z) {
+  return (
+    0.12 * max(0, min(3, z) - mouthZ) +
+    0.055 * max(0, min(upperReach, z) - 3) -
+    0.008 * max(0, z - upperReach)
+  )
+}
+export const riverLevel = (z) => originalLevel(z) + riverLift(z)
+
 export function deltaHeight(x, z) {
-  const bed = riverLevel(z)
+  const bed = originalLevel(z)
   const r = riverX(z)
   const outlet = 1 - smooth(-3.7, 1.3, z)
   const bank = abs(x - r) / (1.46 + 0.15 * cos(z) + outlet * 0.73)
@@ -20,13 +34,23 @@ export function deltaHeight(x, z) {
   const split = 1 - smooth(-3, 4.2, z)
   const sideX = r + split * (6.35 + 0.56 * sin(z * 1.8))
   const side = bed - 0.285 + 0.33 * (abs(x - sideX) / (0.81 + 0.2 * split)) ** 1.78 + 0.81 * smooth(3.1, 5, z)
+  // A normally dry hollow on the east bank leads overflow toward the
+  // smaller mouth. Like the rest of the sand, it can be dammed or dug out.
+  const hollowX = 4.85 - 5.9 * smooth(5.5, 11.5, z) + 0.18 * sin(z)
+  const hollow =
+    bed + 0.055 +
+    0.315 * smooth(4.5, 10, z) +
+    0.09 * (x - hollowX) ** 2 +
+    0.4 * smooth(10, 12, z) +
+    0.56 * (1 - smooth(-3, 0, z))
   const bend = 0.29 * sin(x * 1.6 + z * 0.37) + 0.125 * sin(x * 3.13 - z * 0.47) + 0.085 * cos(z * 2.1)
   const d = z + 2.44 - 0.7 * sin(x * 0.76) - 0.33 * cos(x * 0.44) + bend
   const coast = d < 0 ? max(-1.8, d * 0.228) : (0.55 + 0.22 * bed) * smooth(-0.55, 2.62, d)
   const inland = bed + 0.56 + 0.09 * sin(x * 1.69) * sin(z * 1.07)
   const dune = (0.24 + 0.16 * cos(x * 1.43 + z)) * smooth(5, 9, abs(x)) * smooth(0, 4, z + 1.75)
   return (
-    min(primary, side, min(inland, coast + bed) + dune) +
+    riverLift(z) +
+    min(primary, side, hollow, min(inland, coast + bed) + dune) +
     0.022 * sin(x * 2.3 + z) * sin(z * 3.1 - x) +
     0.013 * sin(x * 7.1 - z * 1.3)
   )
@@ -105,7 +129,7 @@ export function deltaScene(beach, starter) {
       )
     }
   }
-  at('umbrella', 4.58, 6.5, 0.81, 0.4, 1)
+  at('umbrella', 4.95, 8.8, 0.81, 0.4, 1)
   at('boat', -0.86, -5.93, 1.45, 2.32, 0, { moored: true })
   for (const [x, z, size] of [
     [-5.88, -3.15, 2.67],

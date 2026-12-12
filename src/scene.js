@@ -1,5 +1,6 @@
 import { Flow, waterStep } from './flow.js'
-import { deltaScene } from './estuary.js'
+import { deltaScene, mouthZ, riverLift } from './estuary.js'
+import { migrateEstuary } from './storage.js'
 import { buildSluice } from './sluice.js'
 import { createReef } from './reef.js'
 import * as T from 'three'
@@ -410,6 +411,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     const level = tideAt(tideTime) * (0.56 + 0.44 * settings.swell)
     if (initialize) {
       flow.reset(level, settings.source)
+      particles.length = 0
       reef.reset()
       elapsed = 0
       pendingErosion = false
@@ -431,7 +433,8 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     for (const o of objects.children) release(o, o.userData.spec.type)
     objects.clear()
   }
-  function load(data) {
+  function load(saved) {
+    const data = migrateEstuary(saved, riverLift)
     releaseObjects()
     tideTime = data.tideTime || 0
     beach.decode(data)
@@ -610,6 +613,24 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
   scene.add(dust)
   const particles = [],
     dummy = new T.Object3D()
+  // Share the sand particles' draw call. Only strong advancing crests in
+  // the visible patch kick up drops, leaving most slots for brush feedback.
+  const sprayColor = new T.Color(0xf3ffff)
+  function spray(x, y, z, vx, vz) {
+    if (particles.length >= 40 || Math.random() > 0.26) return
+    const speed = (1.45 + Math.random()) / Math.hypot(vx, vz)
+    const vy = 1.1 + Math.random() * 0.95
+    particles.push({
+      x, y, z,
+      a: vx * speed + Math.random() - 0.5,
+      b: vz * speed + Math.random() - 0.5,
+      vy,
+      c: sprayColor,
+      age: 0,
+      life: vy / 5,
+      size: 0.019 + Math.random() * 0.024,
+    })
+  }
   function puff(p, count = 12, gold = false) {
     for (let i = 0; i < count; i++) {
       const angle = Math.random() * 6.28,
@@ -666,7 +687,8 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
       if (speed > 0.045) {
         const turn = Math.atan2(vx, vz) - s.rotation
         rotation += Math.atan2(sin(turn), cos(turn)) * min(1, dt * 4)
-        const scale = dt * min(1, 0.96 / speed)
+        const river = beach.coast === 3 && z > mouthZ
+        const scale = dt * (river ? min(2, 1.65 / speed) : min(1, 0.96 / speed))
         const nx = x + vx * scale,
           nz = z + vz * scale
         if (
@@ -770,7 +792,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
       props.syncInstances(scene, objects, limits().reflections ? null : camera, saver)
       instanceRevision = revision
     }
-    if (steps || regionChanged) ocean.update(flow)
+    if (steps || regionChanged) ocean.update(flow, steps && dt > 0 ? spray : null)
     dirty = regionChanged = false
     ocean.uniforms.swell.value = settings.swell + (surgeTime >= 0 ? 0.44 : 0)
     ocean.uniforms.rush.value = surgeTime >= 0 ? min(1, 6 - surgeTime) : 0
@@ -807,7 +829,11 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
       if (previous !== profiles[2]) tick(0)
     }
   }
-  const snapshot = () => ({ ...beach.encode(flow), items: items(), tideTime, hunt: true })
+  const snapshot = () => {
+    const data = { ...beach.encode(flow), items: items(), tideTime, hunt: true }
+    if (beach.coast === 3) data.raisedEstuary = true
+    return data
+  }
   const sculpt = (mode, x, z, r, force, ...args) => {
     if (mode === 'pour') flow.pour(x, z, r, 0.52 * force)
     else beach.sculpt(mode, x, z, r, force, ...args)

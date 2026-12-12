@@ -6,12 +6,68 @@ import { createOcean } from '../src/water.js'
 
 function makeOcean(region) {
   const cells = () => new Float32Array(N * N)
-  const beach = { h: cells(), wet: cells(), water: cells(), packed: new Uint8Array(N * N) }
+  const beach = {
+    h: cells(), wet: cells(), water: cells(),
+    packed: new Uint8Array(N * N), barrier: new Uint8Array(N * N),
+  }
   const flow = { depth: cells(), vx: cells(), vz: cells() }
   const base = { clock: { value: 0 }, field: { value: null }, fieldWindow: { value: new T.Vector4() } }
   const ocean = createOcean(beach, base, '', new T.Mesh(), region)
   return { beach, flow, base, ocean }
 }
+
+test('whitewater follows an advancing front in any direction and fades behind it', () => {
+  const region = { x0: 16, x1: 24, z0: 16, z1: 24 }
+  const { beach, flow, base, ocean } = makeOcean(region)
+  const start = 20 * N + 20
+  function alpha(i) {
+    const { width, data } = base.field.value.image
+    const pixel = (Math.floor(i / N) - region.z0) * width + (i % N) - region.x0
+    return T.DataUtils.fromHalfFloat(data[pixel * 4 + 3])
+  }
+  for (const step of [1, -1, N, -N]) {
+    const v = Math.abs(step) === 1 ? flow.vx : flow.vz
+    flow.depth.fill(0)
+    flow.vx.fill(0)
+    flow.vz.fill(0)
+    for (const i of [start - step, start]) {
+      beach.water[i] = flow.depth[i] = 0.17
+      v[i] = Math.sign(step)
+    }
+    ocean.update(flow)
+    assert.equal(alpha(start), 2)
+    assert.equal(alpha(start + step), 0.5)
+    beach.water[start + step] = flow.depth[start + step] = 0.12
+    v[start + step] = Math.sign(step)
+    ocean.update(flow)
+    assert.equal(alpha(start), 1)
+    assert.equal(alpha(start + step), 2)
+  }
+})
+
+test('a stationary edge, cross-current, uphill bank and closed sluice stay free of front foam', () => {
+  const { beach, flow, base, ocean } = makeOcean({ x0: 20, x1: 20, z0: 20, z1: 20 })
+  const i = 20 * N + 20
+  const spray = []
+  for (const k of [i - 1, i, i - N, i + N]) beach.water[k] = flow.depth[k] = 0.12
+  const alpha = () => {
+    ocean.update(flow, (...args) => spray.push(args))
+    return T.DataUtils.fromHalfFloat(base.field.value.image.data[3])
+  }
+  assert.equal(alpha(), 1)
+  flow.vz[i] = 1
+  assert.equal(alpha(), 1)
+  flow.vx[i] = 1
+  beach.h[i + 1] = 0.15
+  assert.equal(alpha(), 1)
+  beach.h[i + 1] = 0
+  beach.barrier[i + 1] = 1
+  assert.equal(alpha(), 1)
+  assert.equal(spray.length, 0)
+  beach.barrier[i + 1] = 0
+  assert.equal(alpha(), 2)
+  assert.deepEqual(spray, [[AXIS[20], beach.water[i], AXIS[20], 1, 1]])
+})
 
 test('sand and currents sample the same texel across a pan, a full overview and a zoom back in', () => {
   const region = { x0: 112, x1: 416, z0: 128, z1: 464 }

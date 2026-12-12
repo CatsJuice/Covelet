@@ -1,4 +1,4 @@
-import { deltaHeight, riverX, riverLevel } from './estuary.js'
+import { deltaHeight, mouthZ, riverX, riverLevel } from './estuary.js'
 import { outerIslands } from './islands.js'
 import {
   N,
@@ -249,7 +249,7 @@ export class Beach {
     for (let k = 0; k < count; k++) {
       let level = DRY
       const z = AXIS[Math.floor(k / N)]
-      if (this.coast === 3 && z > -1 && h[k] < riverLevel(z) && !this.barrier[k])
+      if (this.coast === 3 && z > mouthZ && h[k] < riverLevel(z) && !this.barrier[k])
         level = Math.max(tide, riverLevel(z))
       else if (reach[k]) level = tide
       else if (!this.barrier[k] && water[k] > h[k]) level = water[k] - dt * 0.0018

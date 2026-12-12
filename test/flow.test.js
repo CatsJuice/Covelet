@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deltaScene } from '../src/estuary.js'
+import { deltaScene, mouthZ } from '../src/estuary.js'
 import { Flow } from '../src/flow.js'
 import { Beach } from '../src/terrain.js'
 import { AXIS, CORE, DRY, HALF, N, STEP, OUTER_STEP, FAR_STEP, SHELF, grid, width } from '../src/grid.js'
@@ -125,18 +125,81 @@ test('the playable estuary backs up at the angled sluice and flows under the foo
   assert.ok(flow.vz[cell(bridge.x, bridge.z)] < -0.35)
   assert.ok(flow.vz[middle] < -0.35)
   const running = b.water[above]
+  const bank = cell(1.25, 9)
+  const hollow = cell(3.5, 7)
+  const full = flow.depth[below]
+  assert.equal(flow.depth[bank], 0)
+  assert.equal(flow.depth[hollow], 0)
   gate.open = false
   b.setStructures(items)
-  flow.step(5, 0)
+  flow.step(1, 0)
+  const rising = b.water[above]
+  assert.ok(rising > running + 0.1)
+  assert.ok(flow.depth[below] > 0.05 && flow.depth[below] < full - 0.1)
+  assert.equal(flow.depth[bank], 0)
+  flow.step(7, 0)
   const stopped = b.water[above]
   assert.equal(flow.depth[middle], 0)
-  assert.ok(stopped > running + 0.12)
-  assert.ok(stopped - b.water[below] > 0.28)
+  assert.ok(stopped > rising + 0.1)
+  assert.ok(flow.depth[bank] > 0.05 && flow.vx[bank] > 0)
+  assert.ok(flow.depth[hollow] > 0.03 && flow.vz[hollow] < 0)
+  for (const z of [8, 6, 4]) assert.ok(flow.depth[cell(b.sourceX(z), z)] < 0.01)
   gate.open = true
   b.setStructures(items)
   flow.step(1, 0)
   assert.ok(b.water[above] < stopped - 0.05)
   assert.ok(flow.vz[middle] < -0.25)
+  assert.ok(flow.depth[below] > 0.1 && flow.vz[below] < 0)
+})
+
+test('a freshly dug canal fills from the river toward the sea even at high tide', () => {
+  const b = new Beach(3)
+  b.setStructures(deltaScene(b, true))
+  const flow = new Flow(b)
+  const tide = 0.13
+  flow.step(2, tide)
+
+  // Use the actual spacing and strength of one medium dig stroke.
+  const x = b.sourceX(8)
+  const length = Math.hypot(11 - x, 12)
+  const point = (d) => [x + ((11 - x) * d) / length, 8 - (12 * d) / length]
+  const at = (d) => cell(...point(d))
+  for (let d = 0; d < length; d += 1.02 * 0.245) b.sculpt('dig', ...point(d), 1.02, d ? 0.73 : 1)
+  flow.step(0, tide)
+  assert.ok(b.h[at(13)] < 0)
+  for (const d of [8, 11, 13]) assert.equal(flow.depth[at(d)], 0)
+
+  flow.step(2, tide)
+  assert.ok(flow.depth[at(8)] > 0.08 && flow.vz[at(8)] < -0.3)
+  assert.equal(flow.depth[at(13)], 0, 'the sea must not fill the far end first')
+  flow.step(2, tide)
+  for (const d of [11, 13]) {
+    assert.ok(flow.depth[at(d)] > 0.08)
+    assert.ok(flow.vx[at(d)] > 0 && flow.vz[at(d)] < -0.3)
+  }
+
+  // Once the deep end has filled, check that water actually leaves the
+  // channel through its own mouth, away from either natural outlet.
+  const outlet = x + ((11 - x) * (8 - mouthZ)) / 12
+  flow.step(6, tide)
+  let discharge = 0
+  for (let i = Math.ceil(grid(outlet - 1)); i <= grid(outlet + 1); i++)
+    discharge -= flow.south[cell(AXIS[i], mouthZ)] * width[i]
+  assert.ok(discharge > 0.05)
+})
+
+test('a pour spanning the faster river and slower surf exchanges water conservatively', () => {
+  const b = new Beach(3)
+  b.h.fill(2)
+  b.water.fill(DRY)
+  const flow = new Flow(b)
+  flow.reset(0, 0)
+  flow.pour(7, -2.8, 1.65, 0.74)
+  const initial = volume(flow)
+  flow.step(1, 0, 0)
+  assert.ok(flow.depth[cell(7, -5)] > 0.01)
+  assert.ok(flow.depth[cell(7, 0)] > 0.01)
+  assert.ok(volume(flow) > 0.98 * initial && volume(flow) < initial)
 })
 
 test('a crest launched offshore reaches shallower water later', () => {

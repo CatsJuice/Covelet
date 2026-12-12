@@ -1,5 +1,5 @@
-import { AXIS, CORE, DRY, HALF, N, edge, grid, width } from './grid.js'
-import { riverLevel } from './estuary.js'
+import { AXIS, CORE, DRY, HALF, N, STEP, edge, grid, width } from './grid.js'
+import { mouthZ, riverLevel, upperReach } from './estuary.js'
 
 const count = N * N
 const { min, max, abs } = Math
@@ -10,6 +10,8 @@ const gravity = 18
 const invWidth = Float64Array.from(width, (w) => 1 / w)
 const invEdge = Float64Array.from(edge, (dx) => (dx > 0 ? 1 / dx : 0))
 const headwater = riverLevel(HALF)
+const mouthRow = grid(mouthZ)
+const riverStart = grid(mouthZ - 1)
 const shelfLength = Math.round(grid(-CORE))
 const CANDIDATE = 1,
   CONNECTED = 2
@@ -20,22 +22,34 @@ const pipeDepth = 0.32
 export const waterStep = 1 / 30
 const calmDrop = 0.018
 const calmFlux = 0.68
+const calmSlope = calmDrop / STEP
+const cruiseSpeed = 1.12
 
 // Signed discharge per unit width at the shared edge, positive toward b.
 // Only the column above the higher bed can pass through this edge.
-function flux(previous, a, b, h, surface, depth, barrier, acceleration, drag) {
+function flux(previous, a, b, h, surface, depth, barrier, invLength, dt, drag, river) {
   if (barrier[a] || barrier[b]) return 0
   const head = max(surface[a], surface[b]) - max(h[a], h[b])
   if (head <= 0) return 0
   const drop = surface[a] - surface[b]
+  const acceleration = gravity * dt * invLength
   // In gently moving deep water neither braking nor the donor cap can
   // activate. Skip both clamps for the most frequent offshore case.
-  if (head >= pipeDepth && abs(drop) <= calmDrop && abs(previous) < calmFlux) {
+  if (
+    head >= pipeDepth &&
+    abs(drop) <= calmDrop &&
+    abs(previous) < calmFlux &&
+    (!river || abs(previous) <= cruiseSpeed * head)
+  ) {
     return previous * drag + acceleration * pipeDepth * drop
   }
   const push = acceleration * min(head, pipeDepth) * drop
-  // Damp sharp bores at dam breaks without slowing smooth river currents.
-  const braking = min(0.65, acceleration * max(0, abs(drop) - calmDrop))
+  // A steady grade crosses larger height differences on the coarse upper
+  // grid. Brake steep drops by slope there, and add drag to fast, thin
+  // sheets so they don't outrun the supply and empty an open river.
+  const limit = river ? calmSlope / invLength : calmDrop
+  const friction = river ? dt * 0.65 * max(0, abs(previous) / max(0.08, head) - cruiseSpeed) : 0
+  const braking = min(0.65, acceleration * max(0, abs(drop) - limit)) + friction
   const q = (previous * drag + push) / (1 + braking)
   // Prevent a moving sheet from launching across a newly raised bank.
   return q > 0 ? min(q, 2.8 * min(depth[a], head)) : max(q, -2.8 * min(depth[b], head))
@@ -90,10 +104,10 @@ export class Flow {
     const { depth, east, south, beach } = this
     for (let j = 1; j < N - 1; j++) {
       const z = AXIS[j]
-      if (z < -1) continue
+      if (z < mouthZ) continue
       const center = beach.sourceX(z)
       const tangent = (beach.sourceX(AXIS[j + 1]) - beach.sourceX(AXIS[j - 1])) / (2 * width[j])
-      const speed = 0.88 * min(1, (z + 1) / 2.5)
+      const speed = 0.88 * min(1, (z - mouthZ) / 3.5)
       for (let i = 1; i < N - 1; i++) {
         const k = j * N + i
         if (!depth[k] || abs(AXIS[i] - center) > 1.75) continue
@@ -155,13 +169,18 @@ export class Flow {
     }
   }
 
-  advance(dt, tide) {
+  advance(dt, tide, start = 0) {
     const { depth, surface, east, south, tidal } = this
     const { h, barrier, base } = this.beach
     const fraction = 0.6 * dt
     const acceleration = gravity * dt
-    const drag = 1 / (1 + dt * (this.beach.coast === 3 ? 0.17 : 0.3))
-    for (let k = 0; k < count; k++) {
+    const estuary = this.beach.coast === 3
+    const seaDrag = 1 / (1 + dt * (estuary ? 0.17 : 0.3))
+    // More resistance on the steep final reach keeps the flow attached
+    // to the bends. The gentler headwaters need less to sustain a current.
+    const lowerDrag = 1 / (1 + dt * 0.56)
+    const upperDrag = 1 / (1 + dt * 0.125)
+    for (let k = start * N; k < count; k++) {
       if (barrier[k]) depth[k] = 0
       surface[k] = h[k] + depth[k]
     }
@@ -169,9 +188,12 @@ export class Flow {
     // Each edge belongs to its left/top cell. In row-major order the left
     // and top fluxes already exist when computing the right and bottom ones.
     // This lets us scale a donor's four outward fluxes together on the spot.
-    for (let j = 0; j < N; j++) {
+    for (let j = start; j < N; j++) {
       const az = acceleration * invEdge[j]
       const iz = invWidth[j]
+      const river = estuary && j >= mouthRow
+      const outlet = estuary && j === mouthRow
+      const drag = !river ? seaDrag : AXIS[j] > upperReach ? upperDrag : lowerDrag
       for (let i = 0, k = j * N; i < N; i++, k++) {
         // In calm deep water both forward edges take the linear flux path.
         // With dt <= 1/30 and widths >= 1/8 each new flux is below .71:
@@ -180,6 +202,7 @@ export class Flow {
         if (
           dt <= waterStep &&
           depth[k] > 0.8 &&
+          !outlet &&
           i < N - 1 &&
           j < N - 1 &&
           depth[k + 1] > 0.35 &&
@@ -198,11 +221,15 @@ export class Flow {
           continue
         }
         if (i < N - 1)
-          east[k] = flux(east[k], k, k + 1, h, surface, depth, barrier, acceleration * invEdge[i], drag)
-        if (j < N - 1) south[k] = flux(south[k], k, k + N, h, surface, depth, barrier, az, drag)
+          east[k] = flux(east[k], k, k + 1, h, surface, depth, barrier, invEdge[i], dt, drag, river)
+        if (j < N - 1)
+          south[k] = flux(south[k], k, k + N, h, surface, depth, barrier, invEdge[j], dt, drag, river)
+        // An excavated channel can lie below sea level. Treat its mouth
+        // as an outfall: high tide can slow discharge but cannot feed it.
+        if (outlet && h[k + N] < 0) south[k] = min(0, south[k])
         if (!depth[k]) continue
         const left = i ? east[k - 1] : 0
-        const top = j ? south[k - N] : 0
+        const top = j > start ? south[k - N] : 0
         const loss =
           dt * ((max(0, east[k]) - min(0, left)) * invWidth[i] + (max(0, south[k]) - min(0, top)) * iz)
         if (loss <= depth[k]) continue
@@ -213,11 +240,11 @@ export class Flow {
         if (top < 0) south[k - N] *= f
       }
     }
-    for (let j = 0; j < N; j++) {
+    for (let j = start; j < N; j++) {
       const iz = invWidth[j]
       for (let i = 0, k = j * N; i < N; i++, k++) {
         const left = i ? east[k - 1] : 0
-        const top = j ? south[k - N] : 0
+        const top = j > start ? south[k - N] : 0
         const d = depth[k] + dt * ((left - east[k]) * invWidth[i] + (top - south[k]) * iz)
         // Thin films sink into dry sand faster than deeper pools.
         const dep = max(0, d - dt * (d < 0.012 ? 0.003 : 0.00032))
@@ -253,6 +280,13 @@ export class Flow {
     for (let i = 0; i < n; i++) {
       this.advance(dt / n, tide)
       this.boundaries(tide, sourceRate)
+      // Run the river twice per tick without increasing the stable step
+      // size or speeding up offshore waves. Include a strip of surf so the
+      // mouth drains on both passes. Its outer edge is shared only once.
+      if (this.beach.coast === 3) {
+        this.advance(dt / n, tide, riverStart)
+        this.boundaries(tide, sourceRate)
+      }
     }
     this.publish()
   }

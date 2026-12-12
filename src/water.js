@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { N, clamp } from './terrain.js'
+import { AXIS, N, clamp } from './terrain.js'
 
 // The two moving normal layers are advected by measured horizontal velocity.
 // They blend across a wrap so a change of current never resets the whole sea.
@@ -49,6 +49,11 @@ vec2 sampleSlope(vec2 p, float t){
   vec2 c=texture2D(noiseMap,(p*vec2(1.07,1.55)-vec2(t*.22,t*.66))/256.).ga;
   return (a-.5)*.42+(b-.5)*.18+(c-.5)*.47;
 }
+// Stretch small flecks along the local current, including around bends.
+float streamNoise(vec2 p,vec2 dir){
+  vec2 q=p*13.;
+  return .4*noise2d(q)+.3*(noise2d(q-dir)+noise2d(q+dir));
+}
 void main(){
   vec2 p=wPos.xz;
   vec3 eye=normalize(cameraPosition-wPos);
@@ -57,10 +62,11 @@ void main(){
   float depth=wPos.y-f.r;
   if(f.a<.18 || depth<-.005)discard;
   float t=clock;
-  vec2 v=velocity(p);
-  float speed=min(1.6,length(v));
   float seaFactor=openSea(p);
-  float phase=fract(t*.53);
+  // Two passes per tick inland. Ease back to ocean speed at the mouth.
+  vec2 v=velocity(p)*(2.-seaFactor);
+  float speed=length(v);
+  float phase=fract(t*mix(.53,1.22,river));
   float blend=abs(phase-.5)*2.;
   vec2 a=p-v*(phase-.5)*.75;
   vec2 b=p-v*(fract(phase+.5)-.5)*.75;
@@ -77,7 +83,7 @@ void main(){
     disturbance+=cos(26.*wave)*ring;
     slope+=sin(26.*wave)*ring*.36*d/(.001+dr);
   }
-  slope*=.46+.56*energy+.31*speed;
+  slope*=.46+.56*energy+.31*min(1.6,speed);
   float below=smoothstep(.0,.14,depth);
   // Refract the opaque scene at full display resolution. Include seabed,
   // fish, goings-on under a pier, shadows and submerged portions of a wall.
@@ -121,7 +127,6 @@ void main(){
   color+=mix(vec3(1.,.987,.88),vec3(1.,.68,.41),sunset)*below*(spec*.30+fleck*spec*1.4+.06*disturbance);
   float grain=noise2d(p*19.+slope*.62+vec2(-t*.43,t*.76));
   float foamy=noise2d(p*4.9+slope*.28+vec2(-t*.4,t*1.19));
-  float chop=mix(noise2d(a*vec2(15.,3.7)),noise2d(b*vec2(15.,3.7)),blend);
   float edge=depth+.042*(foamy-.5)+.017*(grain-.5);
   float washed=seaFactor*swell;
   float shore=(1.-smoothstep(.015,.056,edge))*(.13+.9*washed);
@@ -130,7 +135,15 @@ void main(){
   float wavelet=(1.-smoothstep(.0,.36,line))*(1.-smoothstep(.09,.49,depth))*washed;
   float foam=smoothstep(.45,.8,foamy*.52+.48*grain+.49*wavelet+.22*shore);
   float curl=wavelet*(.25+.75*foam);
-  float streak=smoothstep(.66,.95,chop)*smoothstep(.13,1.52,speed)*.33;
+  float streak=0.;
+  if(speed>.14){
+    vec2 dir=v/speed;
+    float chop=mix(streamNoise(a,dir),streamNoise(b,dir),blend);
+    streak=smoothstep(.60,.82,chop)*smoothstep(.14,1.05,speed)*.42;
+    // The leading lip breaks into brighter, irregular whitewater.
+    float front=smoothstep(1.,1.68,f.a);
+    streak+=front*(.37+.75*smoothstep(.35,.65,.38*grain+.27*foamy+.35*chop));
+  }
   float roller=rush*smoothstep(.13,.36,f.b)*seaFactor;
   float crest=smoothstep(.3,.71,.6*grain+.41*foamy+roller*.26);
   float bubbles=max(shore*(.52+.48*foam),curl)+streak+max(0.,disturbance)*.32+roller*(.08+.76*crest);
@@ -145,6 +158,18 @@ void main(){
 function capacity(length, current = 0) {
   if (length <= current && current - length < 128) return current
   return Math.min(N, Math.ceil(length / 64) * 64)
+}
+
+// The stream must be fed from behind and point into shallower, lower
+// water or dry ground. A stationary shore or a closed gate has no crest.
+function frontFoam(i, stride, velocity, depth, beach) {
+  const speed = Math.abs(velocity)
+  if (speed <= 0.14) return 0
+  const step = velocity > 0 ? stride : -stride
+  const ahead = i + step
+  if (!(depth[ahead] < 0.08 && depth[i - step] > 0.015) || beach.barrier?.[ahead]) return 0
+  const drop = beach.water[i] - beach.h[ahead] - depth[ahead]
+  return clamp((speed - 0.14) * 2, 0, 1) * clamp(drop * 18, 0, 1) * clamp((0.08 - depth[ahead]) * 20, 0, 1)
 }
 
 export function createOcean(beach, base, common, ground, region, mobile = false) {
@@ -213,7 +238,7 @@ export function createOcean(beach, base, common, ground, region, mobile = false)
     uniforms.motionField.value = motion
   }
   const half = T.DataUtils.toHalfFloat
-  function update(flow) {
+  function update(flow, spray) {
     fitTextures()
     uniforms.river.value = beach.coast === 3 ? 1 : 0
     const { depth, vx, vz } = flow
@@ -251,7 +276,17 @@ export function createOcean(beach, base, common, ground, region, mobile = false)
           }
           value = n ? sum / n : h[i] - 0.035
           f[k + 3] = n ? 0x3800 : 0
-        } else f[k + 3] = 0x3c00
+        } else {
+          // Alpha 0 and .5 mark dry land and the extended shoreline. Reuse
+          // the range [1,2] for moving fronts without another texture.
+          const x = i % N
+          const alongX = x && x < N - 1 ? frontFoam(i, 1, vx[i], depth, beach) : 0
+          const alongZ = row && row < N - 1 ? frontFoam(i, N, vz[i], depth, beach) : 0
+          const front = Math.max(alongX, alongZ)
+          f[k + 3] = front ? half(1 + front) : 0x3c00
+          if (spray && front > 0.65 && depth[i] > 0.04)
+            spray(AXIS[x], value, AXIS[row], vx[i], vz[i])
+        }
         if (f[k + 3]) hasWater = true
         f[k] = half(h[i])
         f[k + 1] = half(wet[i] + packed[i] / 525)
