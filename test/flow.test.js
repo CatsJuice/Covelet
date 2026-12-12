@@ -2,16 +2,17 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { deltaScene } from '../src/estuary.js'
 import { Flow } from '../src/flow.js'
-import { Beach, HALF, N, STEP } from '../src/terrain.js'
+import { Beach } from '../src/terrain.js'
+import { AXIS, CORE, DRY, HALF, N, STEP, OUTER_STEP, grid, width } from '../src/grid.js'
 
-const cell = (x, z) => Math.round((x + HALF) / STEP) + Math.round((z + HALF) / STEP) * N
-const volume = (flow) => flow.depth.reduce((sum, d) => sum + d, 0) * STEP ** 2
+const cell = (x, z) => Math.round(grid(x)) + Math.round(grid(z)) * N
+const volume = (flow) => flow.depth.reduce((sum, d, k) => sum + d * width[k % N] * width[Math.floor(k / N)], 0)
 
 function basin() {
   const b = new Beach()
   b.barrier.fill(0)
   b.h.fill(2)
-  b.water.fill(-2)
+  b.water.fill(DRY)
   for (let z = -1; z <= 1; z += STEP) for (let x = -4; x <= 4; x += STEP) b.h[cell(x, z)] = 0
   return b
 }
@@ -27,7 +28,7 @@ test('a dry dam stays closed and opening it produces a travelling front', () => 
   const initial = volume(flow)
   flow.step(1, 0)
   assert.equal(flow.depth[cell(0, 0)], 0)
-  assert.equal(water[cell(STEP, 0)], -2)
+  assert.equal(water[cell(STEP, 0)], DRY)
   assert.ok(flow.depth[cell(-1, 0)] > 0.59)
 
   b.barrier.fill(0)
@@ -35,7 +36,7 @@ test('a dry dam stays closed and opening it produces a travelling front', () => 
   assert.equal(b.water, water)
   assert.ok(water[cell(STEP, 0)] > 0.05)
   assert.ok(flow.vx[cell(0, 0)] > 0)
-  assert.equal(water[cell(2, 0)], -2)
+  assert.equal(water[cell(2, 0)], DRY)
   flow.step(2, 0)
   assert.ok(water[cell(2, 0)] > 0.05)
   // Apart from gradual absorption, discharge through every edge is conservative.
@@ -51,24 +52,24 @@ test('pouring adds a localized pool, digging does not create water, and films dr
   b.barrier[bank] = 1
   flow.pour(0, 0, 0.8, 0.4)
   assert.ok(Math.abs(b.water[middle] - 0.4) < 0.0001)
-  assert.equal(b.water[bank], -2)
-  assert.equal(b.water[cell(1, 0)], -2)
+  assert.equal(b.water[bank], DRY)
+  assert.equal(b.water[cell(1, 0)], DRY)
   const initial = volume(flow)
   b.h[middle] -= 0.85
   b.h[cell(3, 0)] -= 1.1
   flow.step(0, 0)
   assert.ok(Math.abs(b.water[middle] + 0.45) < 0.001)
-  assert.equal(b.water[cell(3, 0)], -2)
+  assert.equal(b.water[cell(3, 0)], DRY)
   assert.equal(volume(flow), initial)
   flow.step(1.2, 0)
   assert.ok(volume(flow) <= initial)
   assert.ok(flow.depth[middle] > 0.1)
 
-  b.water.fill(-2)
+  b.water.fill(DRY)
   b.water[middle] = b.h[middle] + 0.002
   flow.reset(0)
   flow.step(1, 0)
-  assert.equal(b.water[middle], -2)
+  assert.equal(b.water[middle], DRY)
 })
 
 test('a winding river flows toward the sea, pools behind a gate and restarts after release', () => {
@@ -86,23 +87,27 @@ test('a winding river flows toward the sea, pools behind a gate and restarts aft
   const gate = { type: 'wall', x: b.sourceX(9), z: 9, size: 1, length: 5, rotation: 0 }
   b.setStructures([gate])
   flow.step(5, 0)
-  assert.equal(b.water[at(9)], -2)
+  assert.equal(b.water[at(9)], DRY)
   assert.ok(b.water[at(10)] > b.water[at(8)] + 0.16)
   b.setStructures([])
   flow.step(2, 0)
   assert.ok(flow.vz[at(9)] < -0.25)
+  const upstream = at(HALF - 1.5)
+  const running = b.water[upstream]
   flow.step(12, 0, 0)
-  assert.ok(b.water[at(15.5)] < 0.29, 'switching off the inlet lets the river drain')
+  assert.ok(b.water[upstream] < running - 0.1, 'switching off the inlet lets the river drain')
+  flow.step(2, 0, 2.5)
+  assert.ok(b.water[upstream] > running, 'strong inflow raises the headwater')
 })
 
-test('the tide drives only ocean boundaries on the original three beaches', () => {
+test('the tide enters the outer sea on the original three beaches', () => {
   for (const coast of [0, 1, 2]) {
     const b = new Beach(coast)
     const flow = new Flow(b)
     flow.step(0.1, 0.13)
-    assert.ok(Math.abs(b.water[cell(0, -16)] - 0.13) < 0.0001)
-    assert.ok(Math.abs(b.water[cell(0, -13)]) < 0.01, 'a rising tide takes time to cross open water')
-    assert.ok(flow.vz[cell(0, -15.875)] > 0)
+    assert.ok(Math.abs(b.water[cell(0, -HALF)] - 0.13) < 0.0001)
+    assert.ok(Math.abs(b.water[cell(0, 3 - HALF)]) < 0.01, 'a rising tide takes time to cross open water')
+    assert.ok(flow.vz[cell(0, -HALF + OUTER_STEP)] > 0)
   }
 })
 
@@ -163,4 +168,57 @@ test('saving restores compacted banks, a dry depression and an isolated pool bel
   assert.ok(copy.packed[cell(-4, 6)] > 0)
   assert.equal(loaded.depth[cell(-6, 5)], 0)
   assert.ok(Math.abs(loaded.depth[cell(6, 5)] - 0.247) < 0.001)
+})
+
+test('a poured pool in the far corner only wets cells inside its world-space radius', () => {
+  const b = basin()
+  const flow = new Flow(b)
+  const x = HALF - 3,
+    z = -HALF + 6
+  flow.pour(x, z, 0.8, 0.4)
+  assert.ok(Math.abs(flow.depth[cell(x, z)] - 0.4) < 0.0001)
+  assert.ok(flow.depth[cell(x + OUTER_STEP, z)] > 0.2)
+  assert.equal(flow.depth[cell(x + 3 * OUTER_STEP, z)], 0)
+  assert.equal(flow.depth[cell(CORE, -CORE)], 0)
+  flow.step(0.5, 0)
+  assert.ok(flow.depth[cell(x + 3 * OUTER_STEP, z)] > 0)
+})
+
+test('water crossing the fine-to-coarse seam conserves volume on both axes', () => {
+  const b = basin()
+  const flow = new Flow(b)
+  flow.pour(CORE - 0.6, -CORE + 0.6, 1.1, 0.65)
+  const before = volume(flow)
+  flow.step(1, 0)
+  assert.ok(flow.depth[cell(CORE + OUTER_STEP, -CORE)] > 0.01)
+  assert.ok(flow.depth[cell(CORE, -CORE - OUTER_STEP)] > 0.01)
+  assert.ok(volume(flow) > 0.97 * before && volume(flow) < before)
+})
+
+test('the river continues above the old edge and can be dammed upstream', () => {
+  const b = new Beach(3),
+    flow = new Flow(b)
+  const z = AXIS[N - 45]
+  const at = (z) => cell(b.sourceX(z), z)
+  flow.step(4, 0)
+  for (const k of [at(CORE), at(CORE + 0.75), at(z)]) assert.ok(flow.vz[k] < -0.25)
+  const gate = { type: 'sluice', x: b.sourceX(z), z, size: 1, length: 6, rotation: 0, open: false }
+  b.setStructures([gate])
+  flow.step(3, 0)
+  assert.equal(flow.depth[at(z)], 0)
+  assert.ok(b.water[at(z + 0.75)] > b.water[at(z - 0.75)] + 0.14)
+  gate.open = true
+  b.setStructures([gate])
+  flow.step(1.2, 0)
+  assert.ok(flow.vz[at(z)] < -0.2)
+})
+
+test('offshore tide reaches the inner map promptly but cannot refill a sealed basin', () => {
+  const b = new Beach()
+  const k = cell(0, -CORE - 6)
+  for (const offset of [1, -1, N, -N]) b.barrier[k + offset] = 1
+  const flow = new Flow(b)
+  flow.step(2, 0.14)
+  assert.ok(b.water[cell(0, -CORE + 1)] > 0.01)
+  assert.ok(b.water[k] < 0, 'closed cell only loses water through gradual absorption')
 })

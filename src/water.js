@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { N, HALF, STEP, SPAN, clamp } from './terrain.js'
+import { N, clamp } from './terrain.js'
 
 // The two moving normal layers are advected by measured horizontal velocity.
 // They blend across a wrap so a change of current never resets the whole sea.
@@ -94,6 +94,9 @@ void main(){
   vec3 scatter=mix(vec3(.013,.515,.483), vec3(.005,.124,.307),blue);
   scatter+=vec3(.006,.038,.034)*(n-.5);
   scatter=mix(scatter,scatter*vec3(.95,.6,.69)+vec3(.055,.018,.025),sunset);
+  // Keep deeper excavations legible through the water. The unedited
+  // seafloor starts at -1.8, and can be carved down to -4.2.
+  scatter*=1.-.43*smoothstep(1.8,2.28,-f.r)-.29*smoothstep(2.28,4.2,-f.r);
   vec3 color=bed*transmit+scatter*(1.-transmit);
   vec3 normal=normalize(vec3(slope.x,1.,slope.y));
   vec3 ray=reflect(-eye,normal);
@@ -161,42 +164,10 @@ export function createOcean(beach, base, common, ground) {
     vertexShader: common + waves + vert,
     fragmentShader: common + waves + frag,
   })
-  const sea = new T.Mesh(new T.PlaneGeometry(SPAN, SPAN, N - 1, N - 1).rotateX(-Math.PI / 2), mat)
+  // Water, terrain, simulation and picking all reference the same grid.
+  // No decorative quads are needed outside the playable area.
+  const sea = new T.Mesh(ground.geometry, mat)
   waterScene.add(sea)
-  // One extra border of large quads continues the exact last row of the map,
-  // including its banks. Never ring the upper end of the river with ocean.
-  const outerPos = [],
-    indices = [],
-    inside = []
-  for (let side = 0; side < 4; side++) {
-    for (let i = 0; i < N; i++) {
-      const along = i * STEP - HALF
-      const idx = outerPos.length / 3
-      for (const scale of [1, 6]) {
-        const x = [along, HALF, -along, -HALF][side]
-        const z = [-HALF, along, HALF, -along][side]
-        outerPos.push(x * scale, 0, z * scale)
-        inside.push(beach.index(x, z))
-      }
-      if (i > 0) indices.push(idx - 2, idx, idx - 1, idx, idx + 1, idx - 1)
-    }
-  }
-  const outer = new T.BufferGeometry()
-  outer.setAttribute('position', new T.Float32BufferAttribute(outerPos, 3))
-  outer.setIndex(indices)
-  const extension = new T.Mesh(outer, mat)
-  waterScene.add(extension)
-  const land = new T.Mesh(outer.clone(), ground.material)
-  land.receiveShadow = true
-  ground.parent.add(land)
-  function updateBorder() {
-    const pos = land.geometry.attributes.position
-    for (let i = 0; i < inside.length; i++) pos.setY(i, beach.h[inside[i]])
-    pos.needsUpdate = true
-    land.geometry.computeVertexNormals()
-    land.visible = beach.coast === 3
-    uniforms.river.value = land.visible ? 1 : 0
-  }
   let nextRing = 0,
     copy = null,
     dirty = true,
@@ -206,6 +177,7 @@ export function createOcean(beach, base, common, ground) {
   }
   const half = T.DataUtils.toHalfFloat
   function update(flow) {
+    uniforms.river.value = beach.coast === 3 ? 1 : 0
     const { depth, vx, vz } = flow
     const { h, water, wet, packed } = beach
     const f = field.image.data
@@ -217,11 +189,11 @@ export function createOcean(beach, base, common, ground) {
         // cuts out the true sloping bank without a staircase at cell edges.
         let sum = 0,
           n = 0
-        if (depth[i - 1] > 0.001) {
+        if (i % N && depth[i - 1] > 0.001) {
           sum += water[i - 1]
           n++
         }
-        if (depth[i + 1] > 0.001) {
+        if (i % N !== N - 1 && depth[i + 1] > 0.001) {
           sum += water[i + 1]
           n++
         }
@@ -264,6 +236,7 @@ export function createOcean(beach, base, common, ground) {
       reflectionAt = clock
       dirty = false
       mirrorCamera.copy(camera)
+      mirrorCamera.layers.set(0)
       mirrorCamera.position.y *= -1
       mirrorCamera.up.set(0, -1, 0)
       look.y *= -1
@@ -273,7 +246,7 @@ export function createOcean(beach, base, common, ground) {
         mirrorCamera.projectionMatrix,
         mirrorCamera.matrixWorldInverse,
       )
-      ground.visible = land.visible = false
+      ground.visible = false
       for (const o of scene.children) if (o.userData.underwater) o.visible = false
       renderer.setRenderTarget(mirrored)
       renderer.getClearColor(bg)
@@ -283,7 +256,6 @@ export function createOcean(beach, base, common, ground) {
       renderer.setRenderTarget(null)
       for (const o of scene.children) if (o.userData.underwater) o.visible = true
       ground.visible = true
-      land.visible = beach.coast === 3
     }
     renderer.autoClear = false
     renderer.render(waterScene, camera)
@@ -293,7 +265,6 @@ export function createOcean(beach, base, common, ground) {
   return {
     update,
     render,
-    updateBorder,
     ripple,
     uniforms,
     invalidate() {

@@ -1,5 +1,4 @@
-// Inlet at +Z, two exits through a sand spit at -Z. The far banks continue
-// beyond the editable area so the river belongs to a mainland coast.
+// Inlet at +Z, two exits through a sand spit at -Z.
 import { starterCastle } from './castle.js'
 
 const { sin, cos, min, max, abs } = Math
@@ -8,7 +7,9 @@ const smooth = (a, b, x) => {
   return t * t * (3 - 2 * t)
 }
 export const riverX = (z) => -0.35 + 1.48 * sin(0.48 * z + 0.1) + 0.37 * sin(0.89 * z + 0.64)
-export const riverLevel = (z) => 0.42 * smooth(-2, 18, z) * 0.48 + 0.52 * 0.42 * min(1, max(0, (z + 1) / 17))
+// Carry the grade beyond the original headwater so the upper bends flow too.
+export const riverLevel = (z) =>
+  0.42 * smooth(-2, 18, z) * 0.48 + 0.52 * 0.42 * min(1, max(0, (z + 1) / 17)) + 0.023 * max(0, z - 16)
 export function deltaHeight(x, z) {
   const bed = riverLevel(z)
   const r = riverX(z)

@@ -3,7 +3,8 @@ import { deltaScene } from './estuary.js'
 import { buildSluice } from './sluice.js'
 import { createReef } from './reef.js'
 import * as T from 'three'
-import { Beach, tideAt, clamp, HALF } from './terrain.js'
+import { Beach, tideAt, clamp, HALF, MAX_HEIGHT, MIN_HEIGHT } from './terrain.js'
+import { fitView, LOOK_HEIGHT } from './view.js'
 import { createCoast } from './coast.js'
 import { createCastleKit, starterCastle } from './castle.js'
 import { createBeachKit } from './beach.js'
@@ -113,7 +114,9 @@ export function createScene(canvas) {
   renderer.shadowMap.type = T.PCFShadowMap
   renderer.shadowMap.autoUpdate = false
   const scene = new T.Scene()
-  const camera = new T.OrthographicCamera(-10, 10, 6, -6, 0.1, 105)
+  const camera = new T.OrthographicCamera(-10, 10, 6, -6, 0.1, 190)
+  // Layer 1 contains submerged foundations, excluded from reflections.
+  camera.layers.enable(1)
   const beach = new Beach()
   const coast = createCoast(scene, beach)
   const ocean = coast.ocean
@@ -130,10 +133,29 @@ export function createScene(canvas) {
   light.shadow.radius = 2.3
   light.shadow.normalBias = 0.016
   light.shadow.bias = -0.00018
-  scene.add(hemi, light)
+  scene.add(hemi, light, light.target)
+  const lightDirection = new V()
+  function frameSun(x, z, size) {
+    light.target.position.set(x, 0, z)
+    light.position
+      .copy(lightDirection)
+      .normalize()
+      .multiplyScalar(2 * size + 16)
+      .add(light.target.position)
+    Object.assign(light.shadow.camera, {
+      left: -size,
+      right: size,
+      top: size,
+      bottom: -size,
+      far: 4 * size + 32,
+    })
+    light.shadow.camera.updateProjectionMatrix()
+    renderer.shadowMap.needsUpdate = true
+  }
   function sunlight(dusk) {
-    if (beach.coast === 3) light.position.set(dusk ? -8 : 5, dusk ? 7 : 16, dusk ? 10 : 12)
-    else light.position.set(-11, dusk ? 7 : 16, dusk ? -5 : 6)
+    if (beach.coast === 3) lightDirection.set(dusk ? -8 : 5, dusk ? 7 : 16, dusk ? 10 : 12)
+    else lightDirection.set(-11, dusk ? 7 : 16, dusk ? -5 : 6)
+    frameSun(light.target.position.x, light.target.position.z, light.shadow.camera.right)
     light.color.set(dusk ? 0xffb978 : 0xfff2dc)
     light.intensity = dusk ? 2.74 : 2.14
     hemi.color.set(dusk ? 0xffc2cc : 0xe4efff)
@@ -161,17 +183,23 @@ export function createScene(canvas) {
   }
   function updateCamera() {
     const aspect = canvas.clientWidth / canvas.clientHeight
-    const height = max(12.7, min(18, 20.4 / aspect), 12.4 / aspect) / view.zoom
+    const height = fitView(view, aspect)
     viewportHeight = height
     camera.top = height / 2
     camera.bottom = -height / 2
     camera.left = (-height * aspect) / 2
     camera.right = -camera.left
     camera.updateProjectionMatrix()
-    const d = cos(view.pitch) * 42
-    camera.position.set(view.x + sin(view.yaw) * d, 1.07 + sin(view.pitch) * 42, view.z + cos(view.yaw) * d)
-    camera.lookAt(view.x, 1.07, view.z)
+    const d = cos(view.pitch) * 92
+    camera.position.set(
+      view.x + sin(view.yaw) * d,
+      LOOK_HEIGHT + sin(view.pitch) * 92,
+      view.z + cos(view.yaw) * d,
+    )
+    camera.lookAt(view.x, LOOK_HEIGHT, view.z)
+    frameSun(view.x, view.z, max(14, 0.5 * Math.hypot(height * aspect, height / sin(view.pitch))))
     camera.updateMatrixWorld()
+    coast.frame(view, height, aspect)
     ocean.invalidate()
   }
   function resize() {
@@ -205,22 +233,48 @@ export function createScene(canvas) {
     const u = viewportHeight / canvas.clientHeight
     const a = -dx * u,
       b = (-dy * u) / sin(view.pitch)
-    view.x = clamp(view.x + cos(view.yaw) * a + sin(view.yaw) * b, -12, 12)
-    view.z = clamp(view.z - sin(view.yaw) * a + cos(view.yaw) * b, -12, 12)
+    view.x += cos(view.yaw) * a + sin(view.yaw) * b
+    view.z += -sin(view.yaw) * a + cos(view.yaw) * b
     updateCamera()
   }
 
   const objects = new T.Group()
   scene.add(objects)
   const items = () => objects.children.map((o) => o.userData.spec)
-  const build = (s) =>
-    s.type === 'sluice' ? buildSluice(s) : castleTypes.has(s.type) ? kit.build(s) : props.build(s)
+  // A water placement owns its footing. It comes away with the object
+  // without overwriting the seabed, and gates retain an open central span.
+  function build(s) {
+    const obj = s.type === 'sluice' ? buildSluice(s) : castleTypes.has(s.type) ? kit.build(s) : props.build(s)
+    if (s.deck == null || s.type === 'bridge' || s.type === 'sluice') return obj
+    const size = s.size || 1
+    const depth = (MAX_HEIGHT - MIN_HEIGHT + 0.4) / size
+    function foot(geometry, x = 0) {
+      const color = new Float32Array(geometry.attributes.position.count * 3).fill(1)
+      geometry.setAttribute('color', new T.BufferAttribute(color, 3))
+      const m = new T.Mesh(geometry, coast.sand)
+      m.position.set(x, -depth / 2 - 0.002, 0)
+      m.receiveShadow = true
+      m.layers.set(1)
+      m.userData.foot = true
+      obj.add(m)
+    }
+    if (s.type === 'wall') foot(new T.BoxGeometry(s.length / size + 0.04, depth, 0.9))
+    else if (s.type === 'gate') {
+      for (const side of [-1, 1]) foot(new T.BoxGeometry(0.62, depth, 0.96), 0.79 * side)
+    } else {
+      const radius =
+        { tower: 0.94, keep: 1.58, palm: 0.74, umbrella: 0.77, rock: 0.65, grass: 0.5 }[s.type] || 0.45
+      foot(new T.CylinderGeometry(radius, radius + depth * 0.21, depth, 16))
+    }
+    return obj
+  }
   function release(o, type) {
     if (type === 'sluice')
       o.traverse((c) => {
         if (c.isMesh && c.material !== previewMat) c.material.dispose()
       })
     if (castleTypes.has(type) || type === 'sluice') kit.release(o)
+    else for (const child of o.children) if (child.userData.foot) child.geometry.dispose()
   }
   function align(obj, s) {
     const h = beach.foundation(s)
@@ -234,7 +288,7 @@ export function createScene(canvas) {
     if (s.type === 'boat') obj.position.y = max(h, beach.water[beach.index(s.x, s.z)]) + 0.024
     if (s.type === 'chest' && !s.variant) obj.position.y = max(h - 0.85, min(s.buried, h))
     if (s.type === 'sluice') obj.scale.y = 0.78
-    if (['star', 'shell', 'wood', 'pebbles'].includes(s.type)) {
+    if (s.deck == null && !s.support && ['star', 'shell', 'wood', 'pebbles'].includes(s.type)) {
       const slopeX = (beach.height(s.x + 0.1, s.z) - beach.height(s.x - 0.1, s.z)) * 5
       const slopeZ = (beach.height(s.x, s.z + 0.1) - beach.height(s.x, s.z - 0.1)) * 5
       obj.quaternion.setFromUnitVectors(new V(0, 1, 0), new V(-slopeX, 1, -slopeZ).normalize())
@@ -275,7 +329,6 @@ export function createScene(canvas) {
     const level = tideAt(tideTime) * (0.56 + 0.44 * settings.swell)
     if (initialize) {
       flow.reset(level, settings.source)
-      ocean.updateBorder()
       reef.reset()
       elapsed = 0
       dirty = false
@@ -336,21 +389,26 @@ export function createScene(canvas) {
     ocean.ripple(s.x, s.z, 1.4)
   }
   const raycaster = new T.Raycaster()
+  raycaster.layers.enable(1)
   function pick(cx, cy, mode = 'ground', plane) {
-    raycaster.setFromCamera(
-      { x: (cx / canvas.clientWidth) * 2 - 1, y: 1 - (cy / canvas.clientHeight) * 2 },
-      camera,
-    )
+    // Pointer capture may send the drag outside the canvas. Continue at
+    // the closest screen edge instead of painting invisible terrain.
+    const nx = 2 * clamp(cx / canvas.clientWidth, 0, 1) - 1
+    const ny = 1 - 2 * clamp(cy / canvas.clientHeight, 0, 1)
+    raycaster.setFromCamera({ x: nx, y: ny }, camera)
     const ray = raycaster.ray
+    const atY = (y) => (y - ray.origin.y) / ray.direction.y
     if (plane != null) {
-      const { x, z } = ray.at((plane - ray.origin.y) / ray.direction.y, new V())
-      return { x, z, y: beach.height(x, z), valid: abs(x) < HALF - 0.55 && abs(z) < HALF - 0.55 }
+      const { x, z } = ray.at(atY(plane), new V())
+      const y = beach.height(x, z),
+        level = beach.water[beach.index(x, z)]
+      return { x, z, y, water: level > y ? new V(x, level, z) : null }
     }
-    // March through the height field, then refine the first crossing. This
-    // keeps brush input independent of the triangle count of the terrain.
+    // Find the first sand or water surface under the pointer. A deep bed
+    // can project several metres behind the visible patch of sea.
     const probe = new V()
-    let t = (4.3 - ray.origin.y) / ray.direction.y,
-      end = (-1.9 - ray.origin.y) / ray.direction.y
+    let t = atY(MAX_HEIGHT + 0.1),
+      end = atY(MIN_HEIGHT - 0.1)
     for (; t < end; t += 0.08) {
       ray.at(t, probe)
       if (probe.y < beach.height(probe.x, probe.z)) break
@@ -360,16 +418,20 @@ export function createScene(canvas) {
       if (probe.y < beach.height(probe.x, probe.z)) t -= step
     }
     ray.at(t, probe)
-    const valid = abs(probe.x) < HALF - 0.55 && abs(probe.z) < HALF - 0.55
-    const p = { x: probe.x, z: probe.z, y: probe.y, valid }
+    const p = { x: probe.x, z: probe.z, y: probe.y }
     const surface = new V()
-    for (let d = (2.2 - ray.origin.y) / ray.direction.y; d < t; d += 0.055) {
+    for (let d = atY(MAX_HEIGHT + 0.1); d < t; d += 0.055) {
       ray.at(d, surface)
       const level = beach.water[beach.index(surface.x, surface.z)]
-      if (level >= surface.y && level > -1.84) {
-        p.water = ray.at((level - ray.origin.y) / ray.direction.y, surface)
-        break
-      }
+      if (level < surface.y) continue
+      // Never extrapolate back across a discontinuity in the water field.
+      ray.at(max(d - 0.055, atY(level)), surface)
+      if (beach.height(surface.x, surface.z) >= level) continue
+      p.x = surface.x
+      p.z = surface.z
+      p.y = beach.height(p.x, p.z)
+      p.water = surface
+      break
     }
     if (mode !== 'ground') {
       raycaster.far = t + 0.06
@@ -426,7 +488,14 @@ export function createScene(canvas) {
   }
   function preview(s, blocked = false) {
     hidePreview()
-    const key = [s.type, s.variant, s.size, s.length?.toFixed(s.type === 'sluice' ? 1 : 2), s.open].join(',')
+    const key = [
+      s.type,
+      s.variant,
+      s.size,
+      s.length?.toFixed(s.type === 'sluice' ? 1 : 2),
+      s.open,
+      s.deck != null,
+    ].join(',')
     if (!ghost || key !== prevKey) {
       if (ghost) {
         overlays.remove(ghost)
@@ -515,8 +584,8 @@ export function createScene(canvas) {
         const nx = x + vx * scale,
           nz = z + vz * scale
         if (
-          abs(nx) < 15.5 &&
-          abs(nz) < 15.5 &&
+          abs(nx) < HALF - 0.5 &&
+          abs(nz) < HALF - 0.5 &&
           flow.depth[beach.index(nx, nz)] > 0.05 &&
           !beach.barrier[beach.index(nx + sin(rotation) * 0.36, nz + cos(rotation) * 0.36)]
         ) {

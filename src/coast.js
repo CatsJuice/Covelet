@@ -1,6 +1,7 @@
+import { footprint } from './view.js'
 import { createOcean } from './water.js'
 import * as T from 'three'
-import { N, SPAN, HALF, STEP } from './terrain.js'
+import { N, SPAN, HALF, STEP, CORE, OUTER_STEP, AXIS, width, grid } from './grid.js'
 
 function randomTexture() {
   const size = 256,
@@ -50,7 +51,10 @@ uniform sampler2D noiseMap;
 uniform float sea;
 uniform float clock;
 varying vec3 wPos;
-vec2 fieldUv(vec2 p){return p * ${(N - 1) / (SPAN * N)} + .5;}
+vec2 fieldUv(vec2 p){
+  vec2 center=clamp(p,vec2(-${CORE}.),vec2(${CORE}.));
+  return (center/${STEP}+(p-center)/${OUTER_STEP})/${N}. + .5;
+}
 float noise2d(vec2 p){
   vec2 f = fract(p);
   return textureLod(noiseMap, (floor(p)+f*f*(3.-2.*f)+.5)/256., 0.).r;
@@ -65,7 +69,9 @@ export function createCoast(scene, beach) {
   const field = new T.DataTexture(new Uint16Array(N * N * 4), N, N, T.RGBAFormat, T.HalfFloatType)
   field.minFilter = field.magFilter = T.LinearFilter
   const shadowCanvas = document.createElement('canvas')
-  shadowCanvas.width = shadowCanvas.height = 1024
+  const shadowSize = 1536,
+    density = shadowSize / SPAN
+  shadowCanvas.width = shadowCanvas.height = shadowSize
   const ao = new T.CanvasTexture(shadowCanvas)
   ao.flipY = false
   const uniforms = {
@@ -129,19 +135,55 @@ export function createCoast(scene, beach) {
   }
   const sand = grainMaterial(false)
   const geometry = new T.PlaneGeometry(SPAN, SPAN, N - 1, N - 1).rotateX(-Math.PI / 2)
+  const { position, normal } = geometry.attributes
+  position.setUsage(T.DynamicDrawUsage)
+  normal.setUsage(T.DynamicDrawUsage)
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) position.setXYZ(j * N + i, AXIS[i], 0, AXIS[j])
+  // Keep the whole simulation running, but draw only rows and columns
+  // around the current camera. Reuse the index buffer for both render passes.
+  const allIndices = geometry.index.array.slice()
+  geometry.index.setUsage(T.DynamicDrawUsage)
+  let previous = ''
+  function frame(view, height, aspect) {
+    const extent = footprint(view, height, aspect)
+    const lo = (v) => Math.floor(grid(v - 2) / 16) * 16
+    const hi = (v) => Math.min(N - 1, Math.ceil(grid(v + 2) / 16) * 16)
+    const x0 = lo(view.x - extent.x),
+      x1 = hi(view.x + extent.x)
+    const z0 = lo(view.z - extent.z),
+      z1 = hi(view.z + extent.z)
+    const key = [x0, x1, z0, z1].join()
+    if (key === previous) return
+    previous = key
+    let length = 0
+    const stride = (x1 - x0) * 6
+    for (let j = z0; j < z1; j++) {
+      const start = (j * (N - 1) + x0) * 6
+      geometry.index.array.set(allIndices.subarray(start, start + stride), length)
+      length += stride
+    }
+    geometry.setDrawRange(0, length)
+    geometry.index.clearUpdateRanges()
+    geometry.index.addUpdateRange(0, length)
+    geometry.index.needsUpdate = true
+  }
   const ground = new T.Mesh(geometry, grainMaterial(true))
   ground.receiveShadow = ground.castShadow = true
   scene.add(ground)
   function updateTerrain() {
-    const { position, normal } = geometry.attributes
     const h = beach.h
-    for (let i = 0; i < h.length; i++) {
-      position.array[i * 3 + 1] = h[i]
-      if (i < N || i >= N * (N - 1)) continue
-      const x = h[i - 1] - h[i + 1],
-        z = h[i - N] - h[i + N]
-      const k = 1 / Math.sqrt(x * x + z * z + 4 * STEP * STEP)
-      normal.setXYZ(i, x * k, 2 * STEP * k, z * k)
+    for (let j = 0; j < N; j++) {
+      const row = j * N
+      const scaleZ = 1 / ((j === 0 || j === N - 1 ? 1 : 2) * width[j])
+      for (let i = 0; i < N; i++) {
+        const k = row + i
+        position.array[k * 3 + 1] = h[k]
+        const x =
+          (h[i ? k - 1 : k] - h[i === N - 1 ? k : k + 1]) / ((i === 0 || i === N - 1 ? 1 : 2) * width[i])
+        const z = (h[j ? k - N : k] - h[j === N - 1 ? k : k + N]) * scaleZ
+        const norm = 1 / Math.sqrt(x * x + z * z + 1)
+        normal.setXYZ(k, x * norm, norm, z * norm)
+      }
     }
     position.needsUpdate = normal.needsUpdate = true
     field.needsUpdate = true
@@ -151,7 +193,7 @@ export function createCoast(scene, beach) {
   function updateContacts(specs) {
     const c = shadowCanvas.getContext('2d')
     c.fillStyle = '#fff'
-    c.fillRect(0, 0, 1024, 1024)
+    c.fillRect(0, 0, shadowSize, shadowSize)
     for (const s of specs) {
       const r = {
         palm: 0.83,
@@ -173,13 +215,13 @@ export function createCoast(scene, beach) {
       if (!r || s.lift > 0.1) continue
       const k = s.size || 1
       c.save()
-      c.translate((s.x + HALF) * 32, (s.z + HALF) * 32)
+      c.translate((s.x + HALF) * density, (s.z + HALF) * density)
       c.rotate(-s.rotation || 0)
       const wall = s.type === 'wall' || s.type === 'gate'
       const radius = wall && s.length ? s.length / 2 : r * k
       const ry = wall ? 0.48 * k : s.type === 'wood' ? 0.19 * k : r * k
       const dx = wall ? Math.max(0, radius - ry) : 0
-      c.scale((radius - dx) * 32 * 1.35, ry * 32 * 1.35)
+      c.scale((radius - dx) * density * 1.35, ry * density * 1.35)
       const fade = c.createRadialGradient(0, 0, 0.12, 0, 0, 1)
       fade.addColorStop(0, '#000d')
       fade.addColorStop(0.52, '#0009')
@@ -201,5 +243,5 @@ export function createCoast(scene, beach) {
 
   const ocean = createOcean(beach, uniforms, shared, ground)
   updateTerrain()
-  return { sand, ground, uniforms, updateTerrain, updateContacts, ocean }
+  return { sand, ground, uniforms, updateTerrain, updateContacts, ocean, frame }
 }

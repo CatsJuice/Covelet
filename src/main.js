@@ -214,10 +214,6 @@ function placement(p, start) {
     s.size = 1.1
     s.variant = state.chest ? 1 + (game.items().filter((o) => o.type === 'boat').length % 2) : 0
     s.rotation = 2.62
-    if (p.water) {
-      s.x = p.water.x
-      s.z = p.water.z
-    }
   }
   if (s.type === 'decor') {
     s.type = state.decor
@@ -254,26 +250,28 @@ function placement(p, start) {
       }
     }
   }
+  // Set a fixed elevation on construction, so the tide can rise and
+  // fall independently. Bridges and sluices bring their own supports.
+  if (s.type !== 'boat' && !s.support) {
+    const beach = game.beach
+    const water = beach.water[beach.index(s.x, s.z)]
+    if (water > beach.foundation(s) + 0.02) s.deck = Math.max(0.22, water + 0.16)
+  }
   return s
 }
 function blocked(s) {
-  if (s.type === 'boat')
-    return game.beach.water[game.beach.index(s.x, s.z)] - game.beach.height(s.x, s.z) < 0.058
-  return (
-    (game.beach.foundation(s) < -0.21 && s.type !== 'sluice' && s.type !== 'bridge') ||
-    game
-      .items()
-      .some(
-        (o) =>
-          o.type === s.type &&
-          Math.hypot(o.x - s.x, o.z - s.z) < 0.07 &&
-          Math.abs((o.lift || 0) - (s.lift || 0)) < 0.07 &&
-          (s.type !== 'wall' || Math.abs(o.rotation - s.rotation) < 0.02),
-      )
-  )
+  return game
+    .items()
+    .some(
+      (o) =>
+        o.type === s.type &&
+        Math.hypot(o.x - s.x, o.z - s.z) < 0.07 &&
+        Math.abs((o.lift || 0) - (s.lift || 0)) < 0.07 &&
+        (s.type !== 'wall' || Math.abs(o.rotation - s.rotation) < 0.02),
+    )
 }
 function showPreview(p) {
-  if (!p?.valid || ui.modal.open || space) {
+  if (!p || ui.modal.open || space) {
     game.hidePreview()
     return
   }
@@ -330,10 +328,6 @@ function interact(o) {
   remember(drag.before)
 }
 function place(p) {
-  if (!p.valid) {
-    ui.toast('这里离海滩太远了')
-    return
-  }
   if (state.tool === 'erase') {
     if (!p.hit) {
       ui.toast('点一下要移除的建筑或装饰')
@@ -349,20 +343,20 @@ function place(p) {
   } else {
     const s = placement(p, drag.start)
     if (blocked(s)) {
-      ui.toast(
-        s.type === 'boat'
-          ? '把船放在稍深的水面上'
-          : game.beach.foundation(s) < -0.21
-            ? '水太深了，先堆些沙吧'
-            : '这里已经放过了',
-      )
+      ui.toast('这里已经放过了')
       return
     }
     const obj = game.add(s)
     obj.updateMatrixWorld(true)
     if (s.type === 'boat') {
-      game.ripple(s.x, s.z)
-      sound.play('water')
+      if (p.water) {
+        game.ripple(s.x, s.z)
+        sound.play('water')
+      } else {
+        game.puff(obj.position, 8)
+        sound.play('sand')
+        ui.toast('小船已搁浅，挖条水道让它浮起来吧')
+      }
     } else {
       game.puff(obj.position, 25)
       sound.play('build')
@@ -372,7 +366,6 @@ function place(p) {
   remember(drag.before)
 }
 function stamp(p, strength) {
-  if (!p.valid) return
   game.sculpt(active(), p.x, p.z, radius(), strength, drag.start.y, drag.heading || 0)
   drag.changed = true
 }
@@ -392,7 +385,7 @@ function stroke(p, time) {
     drag.heading = Math.atan2(p.z - prev.z, p.x - prev.x)
     for (let i = 1; i <= count; i++) {
       const t = (i * spacing) / d
-      const q = { x: mix(prev.x, p.x, t), z: mix(prev.z, p.z, t), valid: p.valid }
+      const q = { x: mix(prev.x, p.x, t), z: mix(prev.z, p.z, t) }
       stamp(q, state.tool === 'dig' ? 0.73 : 0.53)
       drag.last = q
     }
@@ -464,7 +457,7 @@ canvas.addEventListener('pointerdown', (e) => {
   const mode = star ? 'star' : interactive ? 'interact' : painting() ? 'brush' : 'place'
   const now = performance.now()
   drag = { mode, start, last: start, point: start, before: game.snapshot(), next: now + 185 }
-  if (mode === 'brush' && start.valid) {
+  if (mode === 'brush') {
     drag.waiting = true
     if (e.pointerType !== 'touch') firstTouch()
     game.showRing(start, radius())
@@ -472,7 +465,7 @@ canvas.addEventListener('pointerdown', (e) => {
 })
 function dragPoint(e) {
   if (drag.mode === 'brush' || ['wall', 'bridge', 'sluice'].includes(active())) {
-    return game.pick(e.clientX, e.clientY, 'ground', drag.start.y)
+    return game.pick(e.clientX, e.clientY, 'ground', drag.start.water?.y ?? drag.start.y)
   }
   return pick(e)
 }
@@ -501,7 +494,7 @@ canvas.addEventListener('pointermove', (e) => {
   }
   if (drag.mode === 'star' || drag.mode === 'interact') return
   const p = (drag.point = dragPoint(e))
-  if (drag.mode === 'brush' && drag.start.valid) {
+  if (drag.mode === 'brush') {
     if (!drag.waiting || Math.hypot(p.x - drag.start.x, p.z - drag.start.z) > 0.07) stroke(p, performance.now())
   }
   showPreview(p)
@@ -514,11 +507,8 @@ canvas.addEventListener('pointerup', (e) => {
   else if (drag.mode === 'interact') interact(drag.start.hit)
   else if (drag.mode === 'place') place(dragPoint(e))
   else if (drag.mode === 'brush') {
-    if (!drag.start.valid) ui.toast('靠近海滩才能挖沙或堆沙')
-    else {
-      stroke(dragPoint(e), 0)
-      if (drag.changed) remember(drag.before)
-    }
+    stroke(dragPoint(e), 0)
+    if (drag.changed) remember(drag.before)
   }
   drag = null
   canvas.style.cursor = space ? 'grab' : 'crosshair'
@@ -587,7 +577,7 @@ let last = performance.now()
 function frame(t) {
   const dt = Math.min((t - last) * 0.001, 0.12)
   last = t
-  if (drag?.mode === 'brush' && drag.start.valid) {
+  if (drag?.mode === 'brush') {
     if (drag.waiting && t >= drag.next - 95) firstTouch()
     if (t >= drag.next) stroke(drag.point, t)
   }
