@@ -130,15 +130,9 @@ export function createHUD(state, actions) {
     const style = getComputedStyle(hud)
     const left = parseFloat(style.left),
       right = parseFloat(style.right)
-    const column = hasStatusColumn(innerWidth, innerHeight, left, right)
-    hud.classList.toggle('status-column', column)
-    // Allow for a status column missing from the installed app's viewport.
-    // A larger difference can be a split view or a fold still in progress.
-    if (navigator.standalone) {
-      const gap = window.outerWidth - innerWidth
-      const useWindow = column && gap >= 0 && gap <= Math.max(left, right)
-      document.documentElement.style.minWidth = useWindow ? window.outerWidth + 'px' : ''
-    }
+    // iOS 27.2 can reserve the status column outside the web view.
+    // Only reclaim an inset inside it. Sizing to outerWidth clips the game.
+    hud.classList.toggle('status-column', hasStatusColumn(innerWidth, innerHeight, left, right))
   }
   updateInsets()
   if (typeof ResizeObserver === 'function') new ResizeObserver(updateInsets).observe(hud)

@@ -10,6 +10,7 @@ test('the lower controls can use the space below a single Duo status column', ()
 })
 
 test('preserve side insets for cutouts, short screens and windows already inset by the browser', () => {
+  assert.equal(hasStatusColumn(867, 669, 0, 0), false)
   assert.equal(hasStatusColumn(382, 580, 0, 0), false)
   assert.equal(hasStatusColumn(844, 390, 59, 59), false)
   assert.equal(hasStatusColumn(951, 669, 84, 84), false)
