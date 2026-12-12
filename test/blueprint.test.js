@@ -40,6 +40,24 @@ test('blueprints round-trip water, terrain, compaction, transported sand, weathe
   assert.equal(beach.sediment[234], 0.125)
 })
 
+test('old saves and blueprints drop prop platforms without changing undo data, roofs or building decks', () => {
+  const plan = makePlan()
+  plan.map.items[0].deck = 1.5
+  plan.map.items[1].deck = 2
+  for (const type of ['crab', 'rock', 'flower', 'wood', 'pebbles', 'campfire', 'star'])
+    plan.map.items.push({ type, x: 1, z: 2, deck: 0.9 })
+  const beach = new Beach()
+  for (const map of [plan.map, readBlueprint(plan).map]) {
+    beach.decode(map)
+    const items = map.items.map((s) => grounded(Object.freeze(s), beach))
+    assert.equal(items[0].deck, 1.5)
+    assert.equal(items[1].support, map.items[1].support)
+    assert.equal(items[1].lift, map.items[1].lift)
+    for (const s of items.slice(1)) assert.equal(s.deck, undefined, s.type)
+    assert.equal(map.items.at(-1).deck, 0.9)
+  }
+})
+
 test('corrupt or oversized data and impossible support chains are rejected before load', () => {
   const plan = makePlan()
   for (const change of [
@@ -85,4 +103,16 @@ test('three manual saves are independent of the host auto-save slot', async () =
   for (let i = 0; i < 3; i++) storage.write('slot' + i, { ...plan, saved: i })
   for (let i = 0; i < 3; i++) assert.equal(storage.read('slot' + i).saved, i)
   assert.equal(storage.read('beach3'), plan.map)
+})
+
+test('scene IDs remain compatible with old saves and multi-digit blueprints', () => {
+  const plan = makePlan()
+  for (const coast of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+    plan.map.coast = coast
+    assert.equal(readBlueprint(plan).map.coast, coast)
+  }
+  for (const coast of [-1, 0.3, '10', 12, null]) {
+    plan.map.coast = coast
+    assert.throws(() => readBlueprint(plan))
+  }
 })

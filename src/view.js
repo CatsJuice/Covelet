@@ -1,4 +1,4 @@
-import { HALF, MAX_HEIGHT, MIN_HEIGHT } from './grid.js'
+import { HALF, MAX_HEIGHT, MIN_HEIGHT, SPAN } from './grid.js'
 
 export const LOOK_HEIGHT = 1.07
 export const MIN_ZOOM = 0.17,
@@ -8,16 +8,19 @@ export const MIN_PITCH = 0.36,
 const limit = HALF - 4
 const { sin, cos, tan, atan, max, min, abs } = Math
 const clamp = (n, lo, hi) => max(lo, min(hi, n))
+const nominalHeight = (aspect) => max(12.7, min(18, 20.4 / aspect), 12.4 / aspect)
 
-// Height is the world-space height of the focal plane. Keep a mild
-// perspective at normal zoom, narrowing the lens when close to the sand
-// or looking low enough that a corner would otherwise cross the horizon.
+// Choose one lens and orbit distance for the entire pitch range. Adjusting
+// either as we tilt creates a dolly zoom around the otherwise fixed pivot.
+// At the lowest angle k = tan(fov/2) / tan(pitch) stays below .134, so
+// the near/far scale ratio (1+k)/(1-k) never exceeds 1.31.
+const maxTangent = 0.134 * tan(MIN_PITCH)
 function lens(view, aspect, height) {
   const y = view.y ?? LOOK_HEIGHT
   const s = sin(view.pitch),
     c = cos(view.pitch)
-  const halfTangent = min(0.305 * clamp(1.6 / aspect, 0.55, 1.24), 0.54 * tan(view.pitch))
-  const distance = max(height / (2 * halfTangent), (MAX_HEIGHT + 1.65 - y) / s, 9)
+  const halfTangent = min(maxTangent, 0.25 / aspect)
+  const distance = max(height / (2 * halfTangent), (MAX_HEIGHT + 1.65 - y) / sin(MIN_PITCH))
   const tangent = height / (2 * distance)
   return {
     aspect,
@@ -33,32 +36,34 @@ function lens(view, aspect, height) {
   }
 }
 
-// Intersection of a screen ray (NDC) with a horizontal plane, relative
-// to the current pivot. Used for both map limits and cursor anchoring.
-export function offsetAt(lens, nx, ny, y) {
-  const { aspect, distance, tangent, s, c, sy, cy, eyeY } = lens
+// Intersection of a screen ray (NDC) with a horizontal plane, in the
+// camera's horizontal axes. Yaw only rotates the resulting offset.
+function localOffset(lens, nx, ny, y) {
+  const { aspect, distance, tangent, s, c, eyeY } = lens
   const t = (eyeY - y) / (s - ny * tangent * c)
   const radial = distance * c - t * (c + ny * tangent * s)
   const across = nx * aspect * tangent * t
+  return { radial, across }
+}
+
+export function offsetAt(lens, nx, ny, y) {
+  const { sy, cy } = lens
+  const { radial, across } = localOffset(lens, nx, ny, y)
   return { x: sy * radial + cy * across, z: cy * radial - sy * across }
 }
 
+// Each corner sweeps a circle during an orbit. Fit the whole sweep once,
+// so the camera, terrain patch and shadows don't resize as the user turns.
+// The left and right corners are symmetric about the camera axis.
 function measure(view, aspect, height) {
   const f = lens(view, aspect, height)
-  let left = Infinity,
-    right = -Infinity,
-    top = Infinity,
-    bottom = -Infinity
-  for (const nx of [-1, 1])
-    for (const ny of [-1, 1])
-      for (const y of [MIN_HEIGHT, MAX_HEIGHT]) {
-        const p = offsetAt(f, nx, ny, y)
-        left = min(left, p.x)
-        right = max(right, p.x)
-        top = min(top, p.z)
-        bottom = max(bottom, p.z)
-      }
-  return { ...f, left, right, top, bottom }
+  let radius = 0
+  for (const ny of [-1, 1])
+    for (const y of [MIN_HEIGHT, MAX_HEIGHT]) {
+      const { radial, across } = localOffset(f, 1, ny, y)
+      radius = max(radius, Math.hypot(radial, across))
+    }
+  return { ...f, radius, left: -radius, right: radius, top: -radius, bottom: radius }
 }
 export function constrain(view, f) {
   view.x = clamp(view.x, -limit - f.left, limit - f.right)
@@ -66,26 +71,51 @@ export function constrain(view, f) {
 }
 
 export function fitView(view, aspect) {
-  const nominal = max(12.7, min(18, 20.4 / aspect), 12.4 / aspect)
+  const nominal = nominalHeight(aspect)
   view.pitch = clamp(view.pitch, MIN_PITCH, MAX_PITCH)
   view.zoom = clamp(view.zoom, MIN_ZOOM, MAX_ZOOM)
   // Keep the focal point reachable even at the widest angle. Wide windows,
   // portrait phones, and very low pitches have different limiting corners.
-  const fits = (f) => max(abs(f.left), abs(f.right), abs(f.top), abs(f.bottom)) <= limit
   let f = measure(view, aspect, nominal / view.zoom)
-  if (!fits(f)) {
+  if (f.radius > limit) {
     let lo = 0,
       hi = f.height
     for (let i = 0; i < 15; i++) {
       const mid = (lo + hi) / 2
-      if (fits(measure(view, aspect, mid))) lo = mid
+      if (measure(view, aspect, mid).radius <= limit) lo = mid
       else hi = mid
     }
-    f = measure(view, aspect, lo)
     view.zoom = nominal / lo
+    // Use the same rounded height on this frame and every following orbit.
+    f = measure(view, aspect, nominal / view.zoom)
   }
   constrain(view, f)
   return f
+}
+
+// At a shallow angle the ground sweeps past faster. Integrate
+// d(pitch)/dy = .006 * sin(pitch) so reversing a drag retraces its path
+// even when pointer events arrive in different sized batches.
+export function dragPitch(pitch, dy) {
+  return 2 * atan(tan(pitch / 2) * Math.exp(0.006 * dy))
+}
+
+// A lower pitch sees farther. Stop at the last angle that fits the map
+// before fitView would have to zoom in or slide the player's pivot.
+export function tiltView(view, pitch, aspect) {
+  let valid = view.pitch
+  view.pitch = clamp(pitch, MIN_PITCH, MAX_PITCH)
+  if (view.pitch === valid) return
+  const height = nominalHeight(aspect) / view.zoom
+  const room = limit - max(abs(view.x), abs(view.z))
+  if (measure(view, aspect, height).radius <= room) return
+  let blocked = view.pitch
+  for (let i = 0; i < 18; i++) {
+    view.pitch = (valid + blocked) / 2
+    if (measure(view, aspect, height).radius <= room) valid = view.pitch
+    else blocked = view.pitch
+  }
+  view.pitch = valid
 }
 
 export function applyViewGesture(view, scale, turn) {
@@ -104,6 +134,10 @@ export function anchorView(view, f, anchor, nx, ny) {
 export function setCamera(camera, view, f) {
   camera.aspect = f.aspect
   camera.fov = f.fov
+  // A long lens may put the camera hundreds of units off the map. Scale
+  // the near plane with it to retain depth precision on the sand and sea.
+  camera.near = max(0.08, 0.1 * (f.distance - 24))
+  camera.far = f.distance + 2 * SPAN
   camera.position.set(view.x + f.sy * f.c * f.distance, f.eyeY, view.z + f.cy * f.c * f.distance)
   camera.lookAt(view.x, f.eyeY - f.distance * f.s, view.z)
   camera.updateProjectionMatrix()
@@ -133,29 +167,36 @@ export function shorelineLens(view, f, beach) {
   const t = view.low
   const sy = Math.sin(view.yaw),
     cy = Math.cos(view.yaw)
-  const distance = 1.28
-  const x = view.x + sy * distance,
-    z = view.z + cy * distance
+  const reach = 1.28
+  const x = view.x + sy * reach,
+    z = view.z + cy * reach
   const surface = Math.max(beach.height(x, z), beach.water[beach.index(x, z)])
-  const pitch = view.tilt ?? 0.115
+  const tilt = view.tilt ?? 0.115
   const eyeY = surface + (view.altitude ?? 0.85)
   const blend = (a, b) => a + (b - a) * t
   const tangent = blend(f.tangent, 0.45)
-  const range = 29
+  const pitch = blend(view.pitch, tilt)
+  // Interpolate the visible span, then derive the distance. Blending the
+  // distance and lens independently causes a zoom-out halfway to shore.
+  const halfHeight = blend(f.height / 2, 0.45 * reach / cos(tilt))
+  const distance = halfHeight / tangent
+  const target = blend(view.y ?? LOOK_HEIGHT, eyeY - reach * tan(tilt))
+  const range = max(29, f.radius)
   return {
     aspect: f.aspect,
     height: blend(f.height, 7),
     sy,
     cy,
-    eyeY: blend(f.eyeY, eyeY),
+    eyeY: max(min(eyeY, f.eyeY), target + distance * sin(pitch)),
     tangent,
-    s: Math.sin(blend(view.pitch, pitch)),
-    c: Math.cos(blend(view.pitch, pitch)),
-    distance: blend(f.distance, distance / Math.cos(pitch)),
+    s: sin(pitch),
+    c: cos(pitch),
+    distance,
     fov: (360 * Math.atan(tangent)) / Math.PI,
-    left: Math.min(-range, f.left),
-    right: Math.max(range, f.right),
-    top: Math.min(-range, f.top),
-    bottom: Math.max(range, f.bottom),
+    radius: range,
+    left: -range,
+    right: range,
+    top: -range,
+    bottom: range,
   }
 }

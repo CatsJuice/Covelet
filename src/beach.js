@@ -505,6 +505,26 @@ export function driftwood(batch, variant) {
   batch.stem(V(-0.52, 0.17, -0.066), V(-0.2, 0.153, 0.011), 0.011, 0.005, '#996c4a', 5)
 }
 
+const up = V(0, 1, 0)
+const bedNormal = V(0, 1, 0)
+
+// Placed driftwood stays where the player put it. As the water lifts its
+// centre off the bottom, ease out the slope until the log floats level.
+export function alignLooseProp(obj, { type, x, z, rotation = 0, size = 1 }, beach) {
+  const bed = beach.height(x, z)
+  const lift = type === 'wood' ? Math.max(0, beach.water[beach.index(x, z)] - bed - 0.055 * size) : 0
+  obj.position.set(x, bed + lift, z)
+  const tilt = Math.max(0, 1 - lift / (0.12 * size))
+  if (!tilt) {
+    obj.rotation.set(0, rotation, 0)
+    return
+  }
+  const slopeX = (beach.height(x + 0.1, z) - beach.height(x - 0.1, z)) * 5
+  const slopeZ = (beach.height(x, z + 0.1) - beach.height(x, z - 0.1)) * 5
+  obj.quaternion.setFromUnitVectors(up, bedNormal.set(-slopeX * tilt, 1, -slopeZ * tilt).normalize())
+  obj.rotateY(rotation)
+}
+
 // A plank cut across the grain. The top and bottom faces follow the deck's
 // slope, but the end cuts remain vertical so the joints have even gaps.
 function plank(batch, center, w, h, d, tint, slope = 0) {
@@ -887,7 +907,7 @@ export function createBeachKit(mobile = false) {
 
   // The originals stay in the object tree for per-item picking and undo.
   // Batch rigid props, plus the simplified palms and stars in battery saver.
-  // Leave objects with a separate underwater footing on their normal path.
+  // Driftwood follows the water and crabs move, so leave both out of static batches.
   const repeatable = new Set(['pebbles', 'rock', 'shell', 'grass', 'reeds', 'flower'])
   const batches = new Map()
   const simple = new Map()
@@ -963,9 +983,9 @@ export function createBeachKit(mobile = false) {
         mesh.scale.x = span / bucket
         if (pivot) mesh.position.copy(pivot)
         if (animate) mesh.animate = animate
-        // Crabs move every frame, while the terrain shadow map is cached.
-        // Life supplies their moving contact shadow together with the tracks.
-        mesh.castShadow = type !== 'crab'
+        // Moving shadows would stick in the cached terrain shadow map.
+        // Crabs carry a contact shadow and logs keep their mark on the bed.
+        mesh.castShadow = type !== 'crab' && type !== 'wood'
         mesh.receiveShadow = true
         group.add(mesh)
       }

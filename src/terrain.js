@@ -1,4 +1,6 @@
-import { deltaHeight, mouthZ, riverX, riverLevel } from './estuary.js'
+import { mouthZ } from './estuary.js'
+import { rivers } from './rivers.js'
+import { islandHeight } from './archipelago.js'
 import { outerIslands } from './islands.js'
 import {
   N,
@@ -46,10 +48,11 @@ function scourBank(beach, flow, k, n, axis, side, power, channel) {
   return (old - h[n]) * width[axis + side] / width[axis]
 }
 
-export const beaches = ['贝壳湾', '月牙滩', '双子屿', '洄湾河口']
+export { beaches } from './presets.js'
 export function shoreHeight(x, z, coast) {
-  if (coast === 3) return deltaHeight(x, z)
+  if (rivers[coast]) return rivers[coast].height(x, z)
   if (Math.max(Math.abs(x), Math.abs(z)) > SHELF) return outerIslands(x, z, coast)
+  if (coast >= 9) return islandHeight(x, z, coast)
   const bend = 0.33 * sin(x * 0.88 + z * 0.47) + 0.28 * cos(z * 1.3 - 0.25 * x) + 0.1 * sin(z * 2.2 + x * 1.9)
   let d
   if (coast === 1) {
@@ -75,7 +78,6 @@ export function tideAt(t) {
 }
 
 export class Beach {
-  sourceX = riverX
   h = new Float32Array(count)
   base = new Float32Array(count)
   wet = new Float32Array(count)
@@ -99,6 +101,8 @@ export class Beach {
     // Reuse the immutable height field when restoring an undo snapshot.
     if (this.coast !== coast) {
       this.coast = coast
+      this.river = rivers[coast]
+      this.sourceX = this.river?.center
       for (let j = 0; j < N; j++)
         for (let i = 0; i < N; i++) this.base[j * N + i] = Math.max(-1.8, shoreHeight(AXIS[i], AXIS[j], coast))
     }
@@ -324,8 +328,8 @@ export class Beach {
     for (let k = 0; k < count; k++) {
       let level = DRY
       const z = AXIS[Math.floor(k / N)]
-      if (this.coast === 3 && z > mouthZ && h[k] < riverLevel(z) && !this.barrier[k])
-        level = Math.max(tide, riverLevel(z))
+      if (this.river && z > mouthZ && h[k] < this.river.level(z) && !this.barrier[k])
+        level = Math.max(tide, this.river.level(z))
       else if (reach[k]) level = tide
       else if (!this.barrier[k] && water[k] > h[k]) level = water[k] - dt * 0.0018
       water[k] = level

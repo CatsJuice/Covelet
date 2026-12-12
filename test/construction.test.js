@@ -1,13 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Beach } from '../src/terrain.js'
+import { Beach, DRY } from '../src/terrain.js'
+import { alignLooseProp, createBeachKit } from '../src/beach.js'
+import { catalog } from '../src/catalog.js'
+import { ornaments } from '../src/hud.js'
 import {
+  footing,
   grounded,
   onRoof,
   reinforce,
   undermined,
   matchesSupport,
   rebase,
+  sandBuildings,
   transformGroup,
 } from '../src/construction.js'
 import { buildSluice } from '../src/sluice.js'
@@ -19,6 +24,56 @@ function stack(s, type = 'tower') {
   onRoof(o, { userData: { spec: s }, position: { y: 1 } }, { x: s.x, y: 3.1, z: s.z })
   return o
 }
+
+test('placing or copying decor into water leaves the bed open, including the wake around a rock', () => {
+  const beach = new Beach()
+  beach.h.fill(-1)
+  beach.water.fill(0.5)
+  const types = [...ornaments, ...catalog.decor, ['star']].map(([type]) => type)
+  const props = types.map((type) => footing({ ...base, type, length: 3 }, beach))
+  const copies = transformGroup(props, { x: 2, z: 1 }, 0.4, beach)
+  for (const s of [...props, ...copies]) {
+    assert.equal(s.deck, undefined, s.type)
+    assert.equal(beach.foundation(s), -1, s.type)
+  }
+  beach.setStructures(props)
+  assert.ok(beach.h.every((h) => h === -1))
+  assert.ok(beach.water.every((y) => y === 0.5))
+  assert.ok(!beach.barrier.some(Boolean))
+  assert.equal(beach.piers.length, 1)
+  assert.ok(beach.rocks.some(Boolean))
+
+  const structures = [...sandBuildings, 'bridge', 'archBridge', 'sluice', ...catalog.water.map(([type]) => type)]
+  for (const type of structures) {
+    const s = footing({ ...base, type, length: 3 }, beach)
+    assert.ok(s.deck > 0.5, type)
+  }
+})
+
+test('a placed log rises in place, floats level, and settles back onto the slope as the water drains', () => {
+  const beach = { index: () => 0, height: (x, z) => 0.5 * x - z, water: [DRY] }
+  const s = { ...base, type: 'wood', rotation: 0.7, x: 2, z: 1 }
+  const log = createBeachKit().build(s)
+  alignLooseProp(log, s, beach)
+  const resting = log.quaternion.clone()
+  assert.notEqual(log.rotation.z, 0)
+  for (const y of [0.5, 1.4, 0.3]) {
+    beach.water[0] = y
+    alignLooseProp(log, s, beach)
+    assert.deepEqual(log.position.toArray(), [s.x, y - 0.055, s.z])
+    assert.deepEqual(log.rotation.toArray().slice(0, 3), [0, s.rotation, 0])
+  }
+  beach.water[0] = DRY
+  alignLooseProp(log, s, beach)
+  assert.equal(log.position.y, 0)
+  assert.ok(log.quaternion.equals(resting))
+  beach.water[0] = 1
+  for (const type of ['shell', 'star', 'pebbles']) {
+    alignLooseProp(log, { ...s, type }, beach)
+    assert.equal(log.position.y, 0)
+    assert.ok(log.quaternion.equals(resting))
+  }
+})
 
 test('equal-height storeys have distinct supports, even after a floor falls away', () => {
   const middle = stack(base)

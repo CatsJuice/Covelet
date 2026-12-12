@@ -174,7 +174,7 @@ export function createLife(context) {
       const a = time * 0.241 + 0.46 * i,
         r = 7.1 + i * 0.8
       const x = r * sin(a),
-        z = (beach.coast === 3 ? -3.7 : -1) + 0.65 * r * cos(a)
+        z = (beach.river ? -3.7 : -1) + 0.65 * r * cos(a)
       const y = 4.52 + sin(a * 2 + i) * 0.62 + i * 0.37
       const yaw = Math.atan2(cos(a), -0.65 * sin(a))
       const roll = -0.17 + 0.13 * sin(a)

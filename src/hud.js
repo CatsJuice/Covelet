@@ -1,7 +1,7 @@
 import { playbackFps } from './timelapse.js'
 import { catalog, category } from './catalog.js'
 import { art, icon } from './icons.js'
-import { beaches } from './terrain.js'
+import { beaches, presets } from './presets.js'
 
 export const tools = [
   ['sand', '堆沙', '按住或拖动，堆起沙丘'],
@@ -53,7 +53,7 @@ export function createHUD(state, actions) {
   const hud = el('hud')
   hud.innerHTML = `
     <div class="row left top">
-      <button class="location paper" id="where" aria-label="选择海滩" data-tip="切换海滩">
+      <button class="location paper" id="where" aria-label="选择场景" data-tip="切换场景">
         ${art('island')}
         <span><b><span id="place"></span>${icon('down')}</b>
         <small>${icon('wave')}<span id="tide"></span></small></span>
@@ -397,18 +397,22 @@ export function createHUD(state, actions) {
         <p id="archiveNote" role="status"></p>`,
       )
     } else if (which === 'where') {
+      const cards = presets.map(({ name, hint }, i) =>
+        `<button data-coast="${i}" aria-pressed="${i === coast}">
+          <img width="432" height="252" src="${actions.preview(i)}" alt="" draggable="false">
+          ${i === coast ? `<span class="here">${icon('check')}当前</span>` : ''}
+          <b>${name}</b><small>${hint}</small>
+        </button>`,
+      )
       html = section(
-        '选择海滩',
-        `<p>${notice || '每片海滩会在这台设备上独立保存。'}</p>
-        <div class="locations">${beaches
-          .map(
-            (label, i) => `<button data-coast="${i}" aria-pressed="${i === coast}">
-          <span class="map map${i}"></span><b>${label}</b>${i === coast ? icon('check') : ''}</button>`,
-          )
-          .join('')}</div>
-        <button class="soft" data-action="archives">存档与蓝图</button>
-        ${coast === 0 || coast === 3 ? '<button class="soft" data-action="sample">恢复示例场景</button>' : ''}
-        <button class="soft warn" data-action="empty">从空沙滩开始</button>`,
+        '选择场景',
+        `<p>${notice || '预览展示初始场景，每张地图独立保存进度。'}</p>
+        <div class="locations">${[...cards.slice(3), ...cards.slice(0, 3)].join('')}</div>
+        <div class="scene-actions">
+          <button class="soft" data-action="archives">存档与蓝图</button>
+          <button class="soft" data-action="sample">恢复初始场景</button>
+          <button class="soft warn" data-action="empty">从空沙滩开始</button>
+        </div>`,
       )
     } else if (which === 'atlas') {
       html = section(
@@ -444,7 +448,7 @@ export function createHUD(state, actions) {
           <p>「水利」里有水车和水泵。「塔楼」可在楼顶继续叠建，地基被冲空会坍塌，用「整地」里的湿沙加固。点「框选」拖出范围，旋转或复制整组建筑。</p>
           <p>点天气图标切换暴雨或荧光海。点摄像机切换贴水视角、显示流向或录制延时摄影。点海滩名称保存或分享蓝图。</p>
           <dl>${rows.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>
-          <p>远处的沙地和海底也能开挖。水中建造会自动加基座，搁浅的船遇水就能起航。点左上角可换海滩。${notice || '进度自动保存。'}</p>`,
+          <p>远处的沙地和海底也能开挖。水中放塔楼会带沙基，礁石落在水底，浮木随水位起落。点左上角可换场景。${notice || '进度自动保存。'}</p>`,
       )
     } else if (which === 'stars') {
       html = section(
@@ -468,7 +472,7 @@ export function createHUD(state, actions) {
         ])}
         ${climate}
         ${
-          coast === 3
+          presets[coast].river
             ? segmented('上游来水', 'source', [
                 [0, '关'],
                 [1, '缓流'],
@@ -497,12 +501,12 @@ export function createHUD(state, actions) {
           )
           .join('')}
         <div class="settings-links">
-          <button class="soft" data-action="where">切换或清空海滩</button>
+          <button class="soft" data-action="where">切换或重置场景</button>
           <button class="soft" data-action="help">操作指南</button>
         </div>`,
       )
     } else if (['empty', 'sample'].includes(which)) {
-      const title = which === 'sample' ? '恢复示例场景' : '从空沙滩开始'
+      const title = which === 'sample' ? '恢复初始场景' : '从空沙滩开始'
       html = section(
         title,
         `<p>将替换「${beaches[coast]}」的地形、建筑、装饰和海星进度，其他海滩不受影响。可以撤销这次操作。</p>
@@ -523,6 +527,7 @@ export function createHUD(state, actions) {
     }
     if (which === 'atlas') actions.chart(el('chart'))
     if (!modal.open) modal.showModal()
+    if (which === 'where') modal.querySelector('[aria-pressed="true"]').scrollIntoView({ block: 'nearest' })
     actions.leave()
   }
   modal.addEventListener('click', (e) => {

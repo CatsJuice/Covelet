@@ -1,3 +1,4 @@
+import { presets, validCoast } from '../presets.js'
 import { withTimeout } from './bridge.js'
 
 const slowStorageMs = 10000
@@ -7,7 +8,12 @@ const savingMessage = '正在保存进度，请稍后再退出。'
 // units fit as UTF-8. Ordinary beach saves fit in a single unwrapped value.
 const chunkSize = 300000
 const prefix = 'covelet.1.'
-const keys = ['prefs', 'beach0', 'beach1', 'beach2', 'beach3', 'view0', 'view1', 'view2', 'view3', 'slot0', 'slot1', 'slot2']
+const keys = [
+  'prefs',
+  ...presets.map((_, i) => 'beach' + i),
+  ...presets.map((_, i) => 'view' + i),
+  'slot0', 'slot1', 'slot2',
+]
 const partKey = (key, bank, i) => key + '.' + bank + '.' + i
 
 function valid(key, value) {
@@ -15,10 +21,10 @@ function valid(key, value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   if (key.startsWith('slot')) return value.format === 'Covelet/1' && Array.isArray(value.map?.items)
   if (key.startsWith('beach'))
-    return value.coast === Number(key[5]) && Array.isArray(value.items) && Array.isArray(value.edits)
+    return value.coast === Number(key.slice(5)) && Array.isArray(value.items) && Array.isArray(value.edits)
   if (key.startsWith('view'))
     return ['x', 'y', 'z', 'pitch', 'yaw', 'zoom'].every((name) => Number.isFinite(value[name]))
-  return value.coast === undefined || [0, 1, 2, 3].includes(value.coast)
+  return value.coast === undefined || validCoast(value.coast)
 }
 
 export async function openStorage(miniTool, version, warn) {

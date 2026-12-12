@@ -148,6 +148,12 @@ const routes = [
     [-5.1, -5.79, -0.25],
   ],
 ]
+// Each archipelago has its own deep pass and outer reef.
+const islandRoutes = [
+  [[0.25, 0, 0.26], [-1.85, 5.78, -1.2], [8.8, -6.36, 0.82]],
+  [[-1.64, -5.44, -0.31], [4.19, 5.82, -0.7], [-8.51, 4.67, 0.15]],
+  [[0.28, 1.15, 0.33], [1.75, 6.9, 1.6], [-7.16, 6.64, 0.73]],
+]
 
 export function createReef(scene, beach, mobile = false) {
   const material = new T.MeshLambertMaterial({ vertexColors: true, side: T.DoubleSide })
@@ -215,7 +221,7 @@ export function createReef(scene, beach, mobile = false) {
   function reset() {
     let seed = 45229 + 293 * beach.coast
     const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296
-    const delta = beach.coast === 3
+    const delta = beach.river
     scatter.length = 0
     // Select clusters on the untouched bed, then conform them to current
     // terrain. Undoing one brush stroke won't reshuffle the entire reef.
@@ -372,8 +378,8 @@ export function createReef(scene, beach, mobile = false) {
     }
     fish.count = tails.count = 0
     for (let i = 0; i < 3; i++) {
-      const route = routes[beach.coast][i],
-        river = beach.coast === 3 && i === 0
+      const route = (beach.river ? routes[3] : routes[beach.coast] ?? islandRoutes[beach.coast - 9])[i],
+        river = beach.river && i === 0
       for (let j = 0; j < 4; j++) {
         const t = time * (0.316 + 0.044 * i) + i * 2.2 - j * 0.342 + 0.04 * sin(time + j)
         const lane = [0, 0.228, -0.22, 0.108][j]
@@ -384,7 +390,7 @@ export function createReef(scene, beach, mobile = false) {
         swim(p.x, p.y, y, angle, 1.14 - j * 0.09, sin(time * 10 + j * 2.4 + i), schools[i])
       }
     }
-    if (flow && beach.coast === 3) riverSchool(time, flow, objects, dt)
+    if (flow && beach.river) riverSchool(time, flow, objects, dt)
     if (time >= nextPoolCheck) {
       nextPoolCheck = time + (saver ? 2 : 1)
       findPools(view.x, view.z)

@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as T from 'three'
 import { N, grid, AXIS } from '../src/grid.js'
+import { Beach } from '../src/terrain.js'
+import { Flow } from '../src/flow.js'
 import { createOcean } from '../src/water.js'
 
 function makeOcean(region) {
@@ -67,6 +69,80 @@ test('a stationary edge, cross-current, uphill bank and closed sluice stay free 
   beach.barrier[i + 1] = 0
   assert.equal(alpha(), 2)
   assert.deepEqual(spray, [[AXIS[20], beach.water[i], AXIS[20], 1, 1]])
+})
+
+function waterCurtain(ocean) {
+  ocean.setReflections(false)
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera()
+  let curtain
+  const renderer = {
+    getDrawingBufferSize: (size) => size.set(600, 400),
+    copyFramebufferToTexture() {},
+    render(s) {
+      if (s !== scene) curtain = s.children.find(o => o.geometry.isInstancedBufferGeometry)
+    },
+  }
+  ocean.render(renderer, scene, camera, new T.Scene())
+  return curtain
+}
+
+test('a live drop throws a curtain into the pool with foam and spray, then vanishes as it drains', () => {
+  const m = grid(0), k = m * N + m
+  const region = { x0: m - 10, x1: m + 10, z0: m - 10, z1: m + 10 }
+  const { ocean, flow, beach } = makeOcean(region)
+  for (const step of [1, -1, N, -N]) {
+    const v = Math.abs(step) === 1 ? flow.vx : flow.vz
+    flow.depth.fill(0)
+    for (let j = -1; j <= 8; j++) {
+      const i = k + j * step
+      flow.depth[i] = 0.3
+      beach.water[i] = j > 1 ? 0.1 : j > 0 ? 0.8 : 1.4
+      beach.h[i] = beach.water[i] - flow.depth[i]
+    }
+    v[k] = Math.sign(step) * 1.2
+    const spray = []
+    ocean.update(flow, (...args) => spray.push(args))
+    const curtain = waterCurtain(ocean)
+    assert.ok(curtain.visible)
+    assert.equal(curtain.geometry.instanceCount, 1)
+    const landing = curtain.geometry.attributes.landing
+    assert.ok(landing.getZ(0) > 0.25 && landing.getW(0) > 1.29)
+    const x = landing.getX(0) * landing.getZ(0)
+    const z = landing.getY(0) * landing.getZ(0)
+    assert.ok(spray.some(([a, , b]) => a === x && b === z))
+    const { data, width } = ocean.uniforms.sedimentField.value.image
+    const pixel = (grid(z) - region.z0) * width + grid(x) - region.x0
+    assert.ok(data[2 * pixel + 1] > 200)
+    v[k] *= -1
+    ocean.update(flow)
+    assert.equal(curtain.visible, false)
+    v[k] *= -1
+    flow.depth[k + step] = 0
+    ocean.update(flow)
+    assert.equal(curtain.visible, false)
+    assert.equal(data[2 * pixel + 1], 0)
+    v[k] = 0
+  }
+})
+
+test('the waterfall preset keeps feeding a broad curtain after the initial water has passed', () => {
+  const beach = new Beach(4)
+  const flow = new Flow(beach)
+  const base = { clock: { value: 0 }, field: { value: null }, fieldWindow: { value: new T.Vector4() } }
+  const region = { x0: grid(-1), x1: grid(3), z0: grid(3), z1: grid(6) }
+  const ocean = createOcean(beach, base, '', new T.Mesh(), region, true)
+  for (let second = 0; second <= 8; second++) {
+    if (second) flow.step(1, 0, 1, 0, 10)
+    ocean.update(flow)
+    const curtain = waterCurtain(ocean)
+    assert.ok(curtain.visible)
+    const { attributes, instanceCount } = curtain.geometry
+    let falling = 0
+    for (let i = 0; i < instanceCount; i++) {
+      if (attributes.landing.getY(i) < 0 && attributes.landing.getW(i) > 0.7) falling++
+    }
+    assert.ok(falling >= 10, `only ${falling} falling columns at ${second}s`)
+  }
 })
 
 test('sand and currents sample the same texel across a pan, a full overview and a zoom back in', () => {

@@ -8,8 +8,12 @@ import { brushRadius, HALF } from './grid.js'
 import { createScene } from './scene.js'
 import { createSound } from './sound.js'
 import { createHUD, tools, brushTools, normalizeUiScale } from './hud.js'
-import { beaches, mix } from './terrain.js'
+import { mix } from './terrain.js'
+import { beaches, validCoast } from './presets.js'
 import { FrameClock, initialProfile, profiles } from './performance.js'
+
+// Keep the gallery offline in both the standalone HTML and mini tool.
+const previews = import.meta.glob('./previews/*.webp', { eager: true, query: '?inline', import: 'default' })
 
 // Both clients share the simulation and input lifecycle. The host must finish
 // loading saved data before island() performs its first automatic save.
@@ -75,12 +79,13 @@ export function startGame({ storage, files, xhs = false, shouldReduce, status, f
     ui.toast('地基被掏空了，可以用湿沙提前加固')
   }
   const ui = createHUD(state, {
+    preview: (i) => previews[`./previews/${i}.webp`],
     movie,
     files,
     slots: () =>
       [0, 1, 2].map((i) => {
         const slot = read('slot' + i)
-        return slot && Number.isInteger(slot.map?.coast) && beaches[slot.map.coast] ? slot : null
+        return slot && validCoast(slot.map?.coast) ? slot : null
       }),
     store(i) {
       const success = write('slot' + i, mapData())
@@ -313,13 +318,17 @@ export function startGame({ storage, files, xhs = false, shouldReduce, status, f
     sound.play('undo')
     sync()
   }
+  function sceneTool() {
+    if (state.coast === 8) return 'dig'
+    return game.beach.river ? 'water' : 'sand'
+  }
   function reset(starter) {
     const old = game.snapshot()
     game.reset(state.coast, starter)
     state.camera = 'normal'
-    select('sand')
+    select(starter ? sceneTool() : 'sand')
     remember(old)
-    ui.toast(starter ? '示例沙堡已恢复' : '沙滩准备好了')
+    ui.toast(starter ? '已恢复「' + beaches[state.coast] + '」的初始场景' : '沙滩准备好了')
   }
   function island(index, first = false) {
     if (!first && state.coast === index) return
@@ -335,13 +344,13 @@ export function startGame({ storage, files, xhs = false, shouldReduce, status, f
         game.load(data)
       } catch {
         storage.protect?.('beach' + index)
-        game.reset(index, !index || index === 3)
+        game.reset(index, true)
         ui.toast('存档无法读取，已载入初始海滩')
       }
-    } else game.reset(index, !index || index === 3)
+    } else game.reset(index, true)
     game.resetView(read('view' + index))
     state.camera = game.view.low ? 'shore' : game.view.pitch >= 1.47 ? 'top' : 'normal'
-    select(index === 3 ? 'water' : 'sand')
+    select(sceneTool())
     if (game.view.low) {
       state.moving = true
       cursor()
@@ -429,7 +438,7 @@ export function startGame({ storage, files, xhs = false, shouldReduce, status, f
     else ui.toast('已旋转 ' + (Math.round((state.angle * 180) / Math.PI) % 360) + '°', 800)
   }
 
-  const savedCoast = prefs.mapRevision === 2 && Number.isInteger(state.coast) && beaches[state.coast]
+  const savedCoast = prefs.mapRevision === 2 && validCoast(state.coast)
   island(savedCoast ? state.coast : 3, true)
   const wake = () => {
     sound.setEnabled(state.audio)
@@ -622,15 +631,17 @@ export function startGame({ storage, files, xhs = false, shouldReduce, status, f
       }
       const obj = game.add(s)
       obj.updateMatrixWorld(true)
-      if (s.type === 'boat') {
-        if (p.water) {
-          game.ripple(s.x, s.z)
-          sound.play('water')
-        } else {
-          game.puff(obj.position, 8)
-          sound.play('sand')
-          ui.toast('小船已搁浅，挖条水道让它浮起来吧')
-        }
+      const wetDecor =
+        state.tool === 'decor' &&
+        !s.support &&
+        game.beach.water[game.beach.index(s.x, s.z)] > game.beach.height(s.x, s.z)
+      if (wetDecor || (s.type === 'boat' && p.water)) {
+        game.ripple(s.x, s.z)
+        sound.play('water')
+      } else if (s.type === 'boat') {
+        game.puff(obj.position, 8)
+        sound.play('sand')
+        ui.toast('小船已搁浅，挖条水道让它浮起来吧')
       } else {
         game.puff(obj.position, 25)
         sound.play('build')

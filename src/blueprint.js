@@ -1,3 +1,4 @@
+import { validCoast } from './presets.js'
 import { N, HALF, MIN_HEIGHT, MAX_HEIGHT } from './grid.js'
 import { restoreDepth, restoreTerrainLayers } from './storage.js'
 import { matchesSupport, sandBuildings, stackable } from './construction.js'
@@ -103,7 +104,7 @@ export function readBlueprint(input) {
   }
   check(input?.format === 'Covelet/1' && times.includes(input.time) && weatherTypes.includes(input.weather))
   const data = input.map
-  check(data?.gridSize === N && [0, 1, 2, 3].includes(data.coast))
+  check(data?.gridSize === N && validCoast(data.coast))
   check(Array.isArray(data.items) && data.items.length <= 3000)
   check(typeof data.liquid === 'string' && data.liquid.length <= N * N * 4)
   const scratch = new Float32Array(N * N)

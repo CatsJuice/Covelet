@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { AXIS, HALF, N, grid, width } from './grid.js'
+import { updateConduit } from './conduit-water.js'
 import { makeModel } from './workshop-models.js'
 
 const { abs, sin, cos, min, max } = Math
@@ -122,27 +123,19 @@ function spinWheel(o, rotor, flow, dt) {
   rotor.rotation.x += o.userData.speed * dt
 }
 
-function animateConduit(o, state, flow, dt, clock) {
+function animateConduit(o, state, flow, dt, mobile, light) {
   const { spec: s, flowRate } = o.userData
-  const { rotor, lever, stream, current, ripples } = state
+  const { rotor, lever } = state
   lever.rotation.z = s.enabled === false ? 1.2 : -0.55
-  const rate = s.enabled === false ? 0 : min(1, flowRate / (0.23 * o.scale.x ** 2))
+  const measured = s.enabled === false ? 0 : min(1, flowRate / (0.23 * o.scale.x ** 2))
+  // Smooth the pulses from individual solver steps, but turn off immediately.
+  const rate = measured && state.rate ? T.MathUtils.damp(state.rate, measured, 9, dt) : measured
+  state.rate = rate
   rotor.rotation.z -= dt * rate * 4
-  if (current) {
-    current.visible = ripples.visible = rate > 0.002
-    ripples.position.x = (clock * 1.7) % 0.54
-    ripples.position.y = (-ripples.position.x * 0.18 * o.scale.x) / s.length
-  }
-  stream.visible = rate > 0.002
-  if (!stream.visible) return
-  const k = state.outlet.center
-  const surface = flow.beach.h[k] + flow.depth[k]
-  const drop = stream.position.y - (surface - o.position.y) / o.scale.y
-  const thickness = Math.sqrt(rate) * (0.96 + 0.04 * sin(clock * 23))
-  stream.scale.set(thickness, max(0.01, drop), thickness)
+  return updateConduit(o, state, flow, rate, dt, mobile, light)
 }
 
-export function createWorkshop(sand, mobile = false) {
+export function createWorkshop(sand, mobile = false, light = {}) {
   const painted = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.79, side: T.DoubleSide })
   const bright = new T.MeshBasicMaterial({ vertexColors: true })
   const glow = new T.MeshBasicMaterial({
@@ -186,6 +179,7 @@ export function createWorkshop(sand, mobile = false) {
 
   function release(o) {
     if (spanTypes.has(o.name)) for (const child of o.children) child.geometry.dispose()
+    states.get(o)?.stream?.material.dispose()
     states.delete(o)
   }
 
@@ -200,8 +194,7 @@ export function createWorkshop(sand, mobile = false) {
     switch (o.name) {
       case 'pump':
       case 'flume':
-        animateConduit(o, state, flow, dt, clock)
-        break
+        return animateConduit(o, state, flow, dt, mobile, light)
       case 'waterwheel':
         spinWheel(o, state.rotor, flow, dt)
         break

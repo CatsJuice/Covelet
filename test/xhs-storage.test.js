@@ -281,3 +281,20 @@ test('slow saves share one notice and a late failure still protects the failed k
   assert.equal(data.has('covelet.1.prefs'), false)
   assert.deepEqual((await open()).read('beach3'), beach(2))
 })
+
+test('a two-digit scene keeps its own map, camera and preference across launches', async () => {
+  const { open, warnings } = device()
+  const store = await open()
+  const view = { x: 0, y: 1, z: 4, pitch: 1, yaw: 1.5, zoom: 1 }
+  const island = { ...beach(3), coast: 11 }
+  store.write('prefs', { coast: 11 })
+  store.write('beach11', island)
+  store.write('view11', view)
+  await settle()
+  const next = await open()
+  assert.equal(next.read('prefs').coast, 11)
+  assert.deepEqual(next.read('beach11'), island)
+  assert.equal(next.read('beach1'), undefined)
+  assert.deepEqual(next.read('view11'), view)
+  assert.deepEqual(warnings, [])
+})

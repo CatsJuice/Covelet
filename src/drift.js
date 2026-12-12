@@ -108,7 +108,7 @@ export function createDrift({ beach, flow, ocean, mobile }, batch) {
   function shoreGift() {
     for (let i = 0; i < 18; i++) {
       const a = (gift * 0.96 + i * 2.399) % 6.28
-      const delta = beach.coast === 3
+      const delta = beach.river
       const vx = delta ? 0 : -sin(a),
         vz = delta ? 1 : -cos(a)
       const x0 = delta ? 8.4 * cos(a + 0.6) : -12 * vx

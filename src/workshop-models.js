@@ -15,8 +15,6 @@ const teal = 0x27787a,
   red = 0xe65036,
   ivory = 0xffedc9
 const stones = [0x9b9184, 0xb3aca3, 0xc5bbad, 0x999597, 0xc3aa93]
-const aqua = 0x40c8da,
-  foam = 0xcdfff9
 
 // One vertex-coloured mesh per moving part. Reuse the beach kit's rounded
 // primitives and duplicate the corners of boards for crisp flat normals.
@@ -178,11 +176,9 @@ function dam(p, type, length) {
 }
 
 function conduit(p, add, length, pump) {
-  const h = length / 2,
-    outlet = pump ? 0.48 : 0.91
+  const h = length / 2
   const rotor = new Parts(p.mobile)
   const lever = new Parts(p.mobile)
-  const stream = new Parts(p.mobile)
   lever.post(deep, 0, 0, 0, 0.262, 0.033)
   lever.oval(V(0, 0.28, 0), 0.084, 0.084, 0.084, red)
   if (pump) {
@@ -197,7 +193,7 @@ function conduit(p, add, length, pump) {
       p.box(brass, i * 0.57, 0.55, 0, 0.078, 0.32, 0.32)
     }
     p.box(cedar, 0, 0.085, 0, 1.31, 0.136, 0.92)
-    p.box(teal, 0, 0.53, 0, 0.8, 0.78, 0.72)
+    p.box(teal, 0, 0.52, 0, 0.8, 0.76, 0.72)
     p.box(brass, 0, 0.875, 0, 0.84, 0.09, 0.75)
     p.post(deep, -0.2, 0, 0.9, 1.22, 0.12)
     p.post(red, -0.2, 0, 1.16, 1.28, 0.17)
@@ -226,24 +222,6 @@ function conduit(p, add, length, pump) {
       p.rail(timber, -h, 1.128, h, 0.948, side * 0.305, 0.322, 0.086)
       p.rail(oak, -h, 1.283, h, 1.103, side * 0.305, 0.06, 0.115)
     }
-    const current = new Parts(p.mobile),
-      ripples = new Parts(p.mobile)
-    current.rail(aqua, -h, 1.095, h, 0.915, 0, 0.077, 0.533)
-    for (let x = -h + 0.13; x < h - 0.67; x += 0.54) {
-      const y = 1.051 - (x * 0.18) / length
-      ripples.rail(
-        foam,
-        x - 0.09,
-        y + 0.0162 / length,
-        x + 0.09,
-        y - 0.0162 / length,
-        sin(x * 9) * 0.15,
-        0.012,
-        0.047,
-      )
-    }
-    add('current', current, 0, 0, 0, 'bright').visible = false
-    add('ripples', ripples, 0, 0, 0, 'bright').visible = false
     for (let i = 0; i < 8; i++) {
       const a = (i * PI) / 4
       rotor.box(timber, cos(a) * 0.31, sin(a) * 0.31, 0, 0.69, 0.06, 0.06, a)
@@ -262,9 +240,6 @@ function conduit(p, add, length, pump) {
   for (const side of sides) {
     p.box(ivory, pump ? 0 : h - 0.245, pump ? 0.936 : 1.224, side * 0.085, 0.24, 0.051, 0.072, 0, side * 0.79)
   }
-  stream.post(aqua, 0, 0, -1, 0, 0.066, 0.094)
-  stream.post(foam, 0, 0.06, -0.91, -0.12, 0.012, 0.021)
-  add('stream', stream, h, outlet, 0, 'bright').visible = false
 }
 
 function archBridge(p, length) {
@@ -688,17 +663,9 @@ export function makeModel(s, mobile, materials) {
       break
   }
   add('frame', p, 0, 0, 0, finish)
-  if (
-    s.deck != null &&
-    ['lighthouse', 'windmill', 'stairs', 'spiral', 'mold', 'campfire', 'hammock', 'path', 'fence'].includes(
-      s.type,
-    )
-  ) {
+  if (s.deck != null && ['lighthouse', 'windmill', 'stairs', 'spiral', 'mold'].includes(s.type)) {
     const base = new Parts(mobile)
-    if (s.type === 'path' || s.type === 'fence')
-      base.box(0xd2b89c, 0, -2, 0, length, 4.03, s.type === 'path' ? 0.78 : 0.31)
-    else if (s.type === 'hammock') for (const i of sides) base.post(0xe4d3bf, 1.5 * i, 0, -4, 0, 0.811, 0.241)
-    else base.post(0xf5e7d2, 0, 0, -4, 0, 1.707, s.type === 'campfire' ? 0.694 : 0.904)
+    base.post(0xf5e7d2, 0, 0, -4, 0, 1.707, 0.904)
     add('base', base, 0, 0, 0, 'sand').layers.set(1)
   }
   return o

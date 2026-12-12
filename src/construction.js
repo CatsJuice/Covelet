@@ -13,6 +13,24 @@ export const sandBuildings = new Set([
   'lighthouse',
 ])
 export const stackable = new Set([...sandBuildings, 'flag', 'shell', 'flower', 'star', 'campfire', 'fence'])
+
+// Only buildings and waterworks need a raised deck. Placing decor in a
+// flooded area should leave the bed and the space above it unobstructed.
+const deckTypes = new Set([
+  ...sandBuildings,
+  'bridge',
+  'archBridge',
+  'sluice',
+  'waterwheel',
+  'gauge',
+  'flume',
+  'pump',
+  'stoneDam',
+  'pileDam',
+  'bagDam',
+])
+const usesDeck = (s) => !s.support && deckTypes.has(s.type)
+
 export const matchesSupport = (s, parent) =>
   s &&
   s.type === parent.type &&
@@ -39,7 +57,7 @@ export function onRoof(spec, hit, point) {
 // A copied tower needs a new foundation even when the original stood on dry land.
 export function footing(s, beach) {
   delete s.deck
-  if (s.type === 'boat' || s.support) return s
+  if (!usesDeck(s)) return s
   const water = beach.water[beach.index(s.x, s.z)]
   if (['flume', 'pump'].includes(s.type)) {
     const surface = (x, z) => Math.max(beach.height(x, z), beach.water[beach.index(x, z)])
@@ -83,7 +101,14 @@ function samples(s, beach, visit) {
   }
 }
 export function grounded(s, beach) {
-  if (!sandBuildings.has(s.type) || s.support || s.soil) return s
+  // Saves, blueprints and undo can still contain the old prop platforms.
+  // Never mutate the saved spec or recalculate a building's original deck.
+  if (s.deck != null && !usesDeck(s)) {
+    s = { ...s }
+    delete s.deck
+  }
+  if (s.support) return s.tier ? s : { ...s, tier: 1 }
+  if (!sandBuildings.has(s.type) || s.soil) return s
   const soil = []
   samples(s, beach, (i, h) => {
     soil[i] = Math.round(h * 1000)

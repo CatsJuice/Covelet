@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { AXIS, N, clamp } from './terrain.js'
+import { createCascades } from './cascade.js'
 
 // The two moving normal layers are advected by measured horizontal velocity.
 // They blend across a wrap so a change of current never resets the whole sea.
@@ -288,7 +289,8 @@ export function createOcean(beach, base, common, ground, region, mobile = false)
   // Water, terrain, simulation and picking all reference the same grid.
   // No decorative quads are needed outside the playable area.
   const sea = new T.Mesh(ground.geometry, mat)
-  waterScene.add(sea)
+  const cascades = createCascades(common, uniforms, mobile)
+  waterScene.add(sea, cascades.mesh)
   let nextRing = 0,
     copy = null,
     hasWater = false,
@@ -329,7 +331,7 @@ export function createOcean(beach, base, common, ground, region, mobile = false)
   const half = T.DataUtils.toHalfFloat
   function update(flow, spray) {
     fitTextures()
-    uniforms.river.value = beach.coast === 3 ? 1 : 0
+    uniforms.river.value = beach.river ? 1 : 0
     const { depth, vx, vz } = flow
     const { h, water, wet, packed, turbidity, rocks } = beach
     const { data: f, width } = uniforms.field.value.image
@@ -389,6 +391,7 @@ export function createOcean(beach, base, common, ground, region, mobile = false)
             x && x < N - 1 ? fallingFoam(i, 1, vx[i], depth, water) : 0,
             row && row < N - 1 ? fallingFoam(i, N, vz[i], depth, water) : 0,
           )
+          if (fall && depth[i] > 0.02) cascades.add(i, flow, beach)
           let wash = 0
           if (rocks?.[i]) {
             const crest = Math.sin(1.17 * AXIS[x] + 2.42 * AXIS[row] - 1.92 * clock)
@@ -409,11 +412,28 @@ export function createOcean(beach, base, common, ground, region, mobile = false)
         flowData[pixel * 2 + 1] = clamp(128 + vz[i] * 48, 0, 255)
       }
     }
+    cascades.finish(region, width, flow, beach, spray)
     uniforms.field.value.needsUpdate = true
     if (hasWater) {
       uniforms.motionField.value.needsUpdate = true
       uniforms.sedimentField.value.needsUpdate = true
     } else dirty = true
+  }
+  // Add the jet's impact to the same foam field as rapids and rocks.
+  // This runs after the regular update and before its pending GPU upload.
+  function churn({ x, z, strength }, depth) {
+    const k = beach.index(x, z)
+    const i = k % N, j = Math.floor(k / N)
+    const { x0, x1, z0, z1 } = region
+    const { data, width } = uniforms.sedimentField.value.image
+    for (let iz = Math.max(z0, j - 3); iz <= Math.min(z1, j + 3); iz++) {
+      for (let ix = Math.max(x0, i - 3); ix <= Math.min(x1, i + 3); ix++) {
+        if (depth[iz * N + ix] < 0.007) continue
+        const r2 = (AXIS[ix] - x) ** 2 + (AXIS[iz] - z) ** 2
+        const index = ((iz - z0) * width + ix - x0) * 2 + 1
+        data[index] = Math.max(data[index], 255 * strength * Math.exp(-21 * r2))
+      }
+    }
   }
   function captureWaterInputs(renderer, scene, camera) {
     const clock = base.clock.value
@@ -477,6 +497,7 @@ export function createOcean(beach, base, common, ground, region, mobile = false)
     update,
     render,
     ripple,
+    churn,
     uniforms,
     setReflections(enabled) {
       if (enabled === uniforms.useMirror.value) return

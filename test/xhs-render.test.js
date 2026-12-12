@@ -41,13 +41,22 @@ test('mobile meshes cover the same camera footprint and read the original simula
     view.zoom = zoom
     const bounds = fitView(view, 390 / 844)
     const full = patch(web, bounds)
-    if (zoom === 0.8) assert.equal(full.triangles, 225280)
+    // The patch covers a complete orbit around the pivot, and the desktop
+    // mesh still draws every cell within its four grid-aligned edges.
+    const [x0, z0, x1, z1] = full.bounds
+    assert.equal(full.triangles, 2 * (grid(x1) - grid(x0)) * (grid(z1) - grid(z0)))
+    assert.ok(x0 <= view.x - bounds.radius && x1 >= view.x + bounds.radius)
+    assert.ok(z0 <= view.z - bounds.radius && z1 >= view.z + bounds.radius)
     let previous = 0
     for (const tier of mobileProfiles) {
       const reduced = patch(mobile, bounds, tier.segments)
       assert.deepEqual(reduced.bounds, full.bounds)
       assert.ok(reduced.triangles >= previous && reduced.triangles <= 2 * tier.segments ** 2)
       previous = reduced.triangles
+      for (let i = 0; i < 24; i++) {
+        view.yaw = (i * Math.PI) / 12
+        assert.equal(mobile.frame(view, fitView(view, 390 / 844), tier.segments), undefined)
+      }
       const ratio = pixelRatio(tier, 1200, 1600, 3)
       assert.ok(ratio <= 1.5 && 1200 * 1600 * ratio ** 2 <= 2000000)
     }

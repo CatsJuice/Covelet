@@ -1,9 +1,12 @@
 import { createLife } from './life.js'
+import { createPaddleSplash } from './paddle-splash.js'
 import { createWorkshop, workshopTypes } from './workshop.js'
 import { createField } from './field.js'
-import { rebase, grounded, matchesSupport, reinforce, undermined, pivot } from './construction.js'
+import { rebase, grounded, matchesSupport, reinforce, sandBuildings, undermined, pivot } from './construction.js'
 import { Flow, waterStep } from './flow.js'
 import { deltaScene, mouthZ, riverLift } from './estuary.js'
+import { riverScene } from './river-scenes.js'
+import { islandScene, islandViews, islandChests } from './archipelago.js'
 import { migrateEstuary } from './storage.js'
 import { buildSluice } from './sluice.js'
 import { createReef } from './reef.js'
@@ -12,6 +15,8 @@ import { Beach, tideAt, clamp, HALF, MAX_HEIGHT, MIN_HEIGHT } from './terrain.js
 import {
   fitView,
   centerView,
+  dragPitch,
+  tiltView,
   LOOK_HEIGHT,
   offsetAt,
   anchorView,
@@ -21,7 +26,7 @@ import {
 } from './view.js'
 import { createCoast } from './coast.js'
 import { createCastleKit, starterCastle } from './castle.js'
-import { createBeachKit } from './beach.js'
+import { alignLooseProp, createBeachKit } from './beach.js'
 import { mobileProfiles, pixelRatio, profiles, waterSteps } from './performance.js'
 
 const { cos, sin, abs, max, min } = Math
@@ -35,6 +40,8 @@ function startingProps(beach, starter) {
   }
   const coast = beach.coast
   if (coast === 3) return deltaScene(beach, starter)
+  if (beach.river) return riverScene(beach, starter)
+  if (coast >= 9) return islandScene(beach, starter)
   const palms = [
     [
       [-7.94, 2.62, 1, 0.22],
@@ -196,7 +203,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     const cloud = settings.weather === 'storm' ? 0.74 : settings.weather === 'rain' ? 0.36 : 0
     coast.uniforms.night.value = Number(dark)
     coast.uniforms.glow.value = Number(settings.time === 'glow')
-    if (beach.coast === 3) lightDirection.set(dusk ? -8 : 5, dusk ? 7 : 16, dusk ? 10 : 12)
+    if (beach.river) lightDirection.set(dusk ? -8 : 5, dusk ? 7 : 16, dusk ? 10 : 12)
     else lightDirection.set(-11, dusk ? 7 : 16, dusk ? -5 : 6)
     frameSun(light.target.position.x, light.target.position.z, light.shadow.camera.right)
     light.color.set(dusk ? 0xffb978 : 0xfff2dc)
@@ -255,10 +262,10 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     if (!transition) return
     const t = min(1, (transition.age += dt) / 0.72)
     const ease = t * t * (3 - 2 * t)
-    for (const k of ['pitch', 'yaw', 'low']) {
-      const from = transition.start[k]
-      view[k] = from + (transition[k] - from) * ease
-    }
+    const blend = (k) => transition.start[k] + (transition[k] - transition.start[k]) * ease
+    view.yaw = blend('yaw')
+    view.low = blend('low')
+    tiltView(view, blend('pitch'), camera.aspect)
     if (t === 1) transition = null
     updateCamera()
   }
@@ -267,7 +274,12 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     revision = 0,
     regionChanged = false
   function homePosition() {
-    if (beach.coast !== 3) return defaultCamera
+    const preset = beach.river?.view ?? islandViews[beach.coast - 9]
+    if (preset) {
+      if (canvas.clientWidth >= canvas.clientHeight * 0.88) return preset
+      return { ...preset, zoom: min(0.82, preset.zoom), pitch: max(0.78, preset.pitch) }
+    }
+    if (!beach.river) return defaultCamera
     return canvas.clientWidth < canvas.clientHeight * 0.88
       ? { yaw: 0.545, pitch: 0.85, x: -0.35, y: LOOK_HEIGHT, z: 0.84, zoom: 0.8 }
       : { yaw: 1.4, pitch: 0.83, x: -0.42, y: LOOK_HEIGHT, z: 1.25, zoom: 0.77 }
@@ -280,12 +292,10 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     if (view.low) lens = shorelineLens(view, lens, beach)
     else if (anchor) anchorView(view, lens, anchor, (2 * pixel.x) / w - 1, 1 - (2 * pixel.y) / h)
     setCamera(camera, view, lens)
-    const { left, right, top, bottom } = lens
-    frameSun(
-      view.x + (left + right) * 0.5,
-      view.z + (top + bottom) * 0.5,
-      max(14, 0.5 * Math.hypot(right - left, bottom - top)),
-    )
+    const shadowSize = max(14, lens.radius + 3)
+    const target = light.target.position
+    if (target.x !== view.x || target.z !== view.z || light.shadow.camera.right !== shadowSize)
+      frameSun(view.x, view.z, shadowSize)
     if (coast.frame(view, lens, limits().segments)) regionChanged = true
     ocean.invalidate()
     revision++
@@ -375,7 +385,10 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     homeView = false
     view.yaw -= dx * 0.007
     if (view.low) view.tilt = clamp(view.tilt + dy * 0.005, -0.5, 1.18)
-    else view.pitch += dy * 0.006
+    else {
+      transition = null
+      if (dy) tiltView(view, dragPitch(view.pitch, dy), camera.aspect)
+    }
     updateCamera()
   }
   function moveAnchor(anchor, pixel, scale = 1, turn = 0, previous) {
@@ -416,20 +429,21 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
   }
 
   const objects = new T.Group()
-  const workshop = createWorkshop(coast.sand, xhs)
+  const workshop = createWorkshop(coast.sand, xhs, coast.uniforms)
+  const paddle = createPaddleSplash(scene, coast.uniforms, xhs)
   const field = createField(overlays, beach, flow)
   const life = createLife({ scene, overlays, beach, flow, objects, camera, view, ocean, mobile: xhs })
   let contactsDirty = true,
     instanceRevision = -1
   scene.add(objects)
   const items = () => objects.children.map((o) => o.userData.spec)
-  // A water placement owns its footing. It comes away with the object
+  // A sand building owns its footing. It comes away with the object
   // without overwriting the seabed, and gates retain an open central span.
   function build(s) {
     if (workshopTypes.has(s.type)) return workshop.build(s)
     const obj =
       s.type === 'sluice' ? buildSluice(s, xhs) : castleTypes.has(s.type) ? kit.build(s) : props.build(s)
-    if (s.deck == null || s.type === 'bridge' || s.type === 'sluice') return obj
+    if (s.deck == null || !sandBuildings.has(s.type)) return obj
     const size = s.size || 1
     const depth = (MAX_HEIGHT - MIN_HEIGHT + 0.4) / size
     function foot(geometry, x = 0) {
@@ -446,8 +460,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     else if (s.type === 'gate') {
       for (const side of [-1, 1]) foot(new T.BoxGeometry(0.62, depth, 0.96), 0.79 * side)
     } else {
-      const radius =
-        { tower: 0.94, keep: 1.58, palm: 0.74, umbrella: 0.77, rock: 0.65, grass: 0.5 }[s.type] || 0.45
+      const radius = s.type === 'keep' ? 1.58 : 0.94
       foot(new T.CylinderGeometry(radius, radius + depth * 0.21, depth, 16))
     }
     return obj
@@ -459,16 +472,17 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
         if (c.isMesh && c.material !== previewMat) c.material.dispose()
       })
     if (castleTypes.has(type) || type === 'sluice') kit.release(o)
-    else for (const child of o.children) if (child.userData.foot) child.geometry.dispose()
   }
   function align(obj, s) {
-    const h = beach.foundation(s)
     const parent = s.support && objects.children.find((p) => matchesSupport(s.support, p.userData.spec))
     if (s.support) obj.userData.base = parent
     else delete obj.userData.base
+    if (!s.support && ['star', 'shell', 'wood', 'pebbles'].includes(s.type))
+      return alignLooseProp(obj, s, beach)
+    const h = beach.foundation(s)
     const base = parent ? max(h, parent.position.y + s.lift) : h
     obj.position.set(s.x, base, s.z)
-    obj.rotation.y = s.rotation || 0
+    obj.rotation.set(0, s.rotation || 0, 0)
     if (s.type === 'boat')
       obj.traverse((c) => {
         if (c.isMesh) c.castShadow = false
@@ -476,15 +490,9 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     if (s.type === 'boat') obj.position.y = max(h, beach.water[beach.index(s.x, s.z)]) + 0.024
     if (s.type === 'chest' && !s.variant) obj.position.y = max(h - 0.85, min(s.buried, h))
     if (s.type === 'sluice') obj.scale.y = 0.78
-    if (s.deck == null && !s.support && ['star', 'shell', 'wood', 'pebbles'].includes(s.type)) {
-      const slopeX = (beach.height(s.x + 0.1, s.z) - beach.height(s.x - 0.1, s.z)) * 5
-      const slopeZ = (beach.height(s.x, s.z + 0.1) - beach.height(s.x, s.z - 0.1)) * 5
-      obj.quaternion.setFromUnitVectors(new V(0, 1, 0), new V(-slopeX, 1, -slopeZ).normalize())
-      obj.rotateY(s.rotation)
-    }
   }
   function add(spec) {
-    const s = spec.support && !spec.tier ? { ...spec, tier: 1 } : grounded(spec, beach)
+    const s = grounded(spec, beach)
     const o = build(s)
     o.userData.spec = s
     align(o, s)
@@ -570,17 +578,16 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
   }
 
   function hideTreasure() {
-    const [x, z] = [
+    const [x, z] = beach.river?.chest ?? islandChests[beach.coast - 9] ?? [
       [-3.44, 4.18],
       [-2.2, 2.84],
       [-4.3, 2.18],
-      [3.37, 8.38],
     ][beach.coast]
     add({
       type: 'chest',
       x,
       z,
-      rotation: beach.coast === 3 ? 1.11 : 0.31,
+      rotation: beach.river ? 1.11 : 0.31,
       size: 1.12,
       variant: 0,
       buried: beach.height(x, z) - 0.68,
@@ -691,7 +698,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     const ny = 1 - 2 * clamp(cy / canvas.clientHeight, 0, 1)
     raycaster.setFromCamera({ x: nx, y: ny }, camera)
     const ray = raycaster.ray
-    const atY = (y) => clamp((y - ray.origin.y) / min(-0.001, ray.direction.y), 0, view.low ? 45 : 370)
+    const atY = (y) => clamp((y - ray.origin.y) / min(-0.001, ray.direction.y), 0, view.low ? 45 : camera.far)
     const outside = (x, z) =>
       Math.max(abs(x), abs(z)) >= HALF || (view.low && Math.max(abs(x - view.x), abs(z - view.z)) > 29)
     if (view.low && ray.direction.y >= -0.001) {
@@ -808,10 +815,9 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     if (!ghost || key !== prevKey) {
       if (ghost) {
         overlays.remove(ghost)
-        release(ghost, ghost.userData.type)
+        release(ghost, ghost.userData.spec.type)
       }
       ghost = build(s)
-      ghost.userData.type = s.type
       ghost.traverse((child) => {
         if (child.isMesh) {
           if (s.type === 'sluice') child.material.dispose()
@@ -823,6 +829,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
       overlays.add(ghost)
     }
     ghost.visible = true
+    ghost.userData.spec = s
     previewMat.color.set(blocked ? 0xff7364 : 0xfaffea)
     align(ghost, s)
   }
@@ -947,7 +954,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
       if (speed > 0.045) {
         const turn = Math.atan2(vx, vz) - s.rotation
         rotation += Math.atan2(sin(turn), cos(turn)) * min(1, dt * 4)
-        const river = beach.coast === 3 && z > mouthZ
+        const river = beach.river && z > mouthZ
         const scale = dt * (river ? min(2, 1.65 / speed) : min(1, 0.96 / speed))
         const nx = x + vx * scale,
           nz = z + vz * scale
@@ -1072,7 +1079,8 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
       props.syncInstances(scene, objects, limits().reflections ? null : camera, saver)
       instanceRevision = revision
     }
-    if (steps || regionChanged) ocean.update(flow, steps && dt > 0 ? spray : null)
+    const updateWater = steps || regionChanged
+    if (updateWater) ocean.update(flow, steps && dt > 0 ? spray : null)
     dirty = regionChanged = false
     ocean.uniforms.swell.value = settings.swell + (surgeTime >= 0 ? 0.44 : 0)
     ocean.uniforms.rush.value = surgeTime >= 0 ? min(1, 6 - surgeTime) : 0
@@ -1083,14 +1091,23 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}, 
     reef.tick(clock, saver, flow, objects.children, dt, view)
     field(settings.arrows, view, lens)
     sparkles.visible = false
+    paddle.begin()
     for (const o of objects.children) {
       const s = o.userData.spec
-      if (workshopTypes.has(s.type))
-        workshop.tick(o, flow, dt, clock, coast.uniforms.night.value, 0.8 + wind * 1.8)
-      else if (s.type === 'boat') advanceBoat(o, s, dt, wind)
+      if (workshopTypes.has(s.type)) {
+        const hit = workshop.tick(o, flow, dt, clock, coast.uniforms.night.value, 0.8 + wind * 1.8)
+        if (s.type === 'waterwheel') paddle.wheel(o, flow, clock)
+        if (hit) {
+          if (updateWater) ocean.churn(hit, flow.depth)
+          paddle.impact(hit, flow, clock)
+        }
+      } else if (s.type === 'boat') advanceBoat(o, s, dt, wind)
+      else if (steps && s.type === 'wood' && !s.support) alignLooseProp(o, s, beach)
       else if (s.type === 'sluice' && o.userData.tick(dt || realDt)) renderer.shadowMap.needsUpdate = true
       else if (s.type === 'chest' && !s.variant) glint(o, s)
     }
+    paddle.end()
+    if (steps && ghost?.visible && ghost.userData.spec.type === 'wood') align(ghost, ghost.userData.spec)
     updateDust(dt)
     ocean.render(renderer, scene, camera, overlays)
   }

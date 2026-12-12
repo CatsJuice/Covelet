@@ -1,5 +1,5 @@
 import { AXIS, CORE, DRY, HALF, N, STEP, edge, grid, width } from './grid.js'
-import { mouthZ, riverLevel, upperReach } from './estuary.js'
+import { mouthZ, upperReach } from './estuary.js'
 
 const count = N * N
 const { min, max, abs } = Math
@@ -10,7 +10,6 @@ const gravity = 18
 const invWidth = Float64Array.from(width, (w) => 1 / w)
 const rainRadius = Uint8Array.from(width, (w, i) => min(i, N - 1 - i, Math.round(1 / w)))
 const invEdge = Float64Array.from(edge, (dx) => (dx > 0 ? 1 / dx : 0))
-const headwater = riverLevel(HALF)
 const mouthRow = grid(mouthZ)
 const riverStart = grid(mouthZ - 1)
 const shelfLength = Math.round(grid(-CORE))
@@ -74,7 +73,8 @@ export class Flow {
   }
 
   reset(tide = 0, sourceRate = 1) {
-    const { h, water, barrier, coast } = this.beach
+    const { h, water, barrier, river } = this.beach
+    this.headwater = river?.level(HALF) ?? 0
     const { depth, vx, vz, east, south } = this
     vx.fill(0)
     vz.fill(0)
@@ -84,18 +84,18 @@ export class Flow {
     this.inlet = []
     for (let j = 0; j < N; j++) {
       const z = AXIS[j]
-      const center = coast === 3 && z > HALF - 1 ? this.beach.sourceX(z) : Infinity
+      const center = river && z > HALF - 1 ? this.beach.sourceX(z) : Infinity
       for (let i = 0; i < N; i++) {
         const k = j * N + i
         depth[k] = barrier[k] || water[k] === DRY ? 0 : max(0, water[k] - h[k])
         if (abs(AXIS[i] - center) < 0.95) this.inlet.push(k)
         if (i && j && i < N - 1 && j < N - 1) continue
-        if (coast !== 3 || (h[k] < 0 && z < 5)) this.ocean.push(k)
+        if (!river || (h[k] < 0 && z < 5)) this.ocean.push(k)
       }
     }
     this.mapTide()
     this.boundaries(tide, sourceRate)
-    if (coast === 3 && sourceRate > 0) this.seedCurrent()
+    if (river && sourceRate > 0) this.seedCurrent()
     this.publish()
   }
 
@@ -132,11 +132,14 @@ export class Flow {
       x0: central,
       x1: N - 1 - central,
       z0: central,
-      z1: this.beach.coast === 3 ? N - 1 : N - 1 - central,
+      z1: this.beach.river ? N - 1 : N - 1 - central,
     }
     for (const { k } of this.beach.controls) this.include(k % N, Math.floor(k / N))
+    // The sandbar archipelago has a narrow shelf. Bring the connected
+    // deep-water boundary up to its reef so the tide can cover both paths.
+    const narrowShelf = this.beach.coast === 10
     for (let j = 0; j < N; j++) {
-      const offshore = j < shelfLength || j >= N - shelfLength
+      const offshore = narrowShelf || j < shelfLength || j >= N - shelfLength
       for (let i = 0, k = j * N; i < N; i++, k++) {
         if (barrier[k] || abs(h[k] - base[k]) > 0.01 || (this.depth[k] > 0.01 && h[k] > 0.2))
           this.include(i, j)
@@ -183,7 +186,7 @@ export class Flow {
     // A fixed upstream head lets water back up naturally when dammed, with
     // no unbounded mass injection. At zero rate the existing water drains.
     if (sourceRate <= 0) return
-    const level = headwater + 0.15 * (min(3, sourceRate) - 1)
+    const level = this.headwater + 0.15 * (min(3, sourceRate) - 1)
     for (let i = 0; i < inlet.length; i++) {
       const k = inlet[i]
       depth[k] = barrier[k] ? 0 : max(0, level - h[k])
@@ -199,7 +202,7 @@ export class Flow {
     if (area) start = max(start, area.z0)
     const fraction = 0.6 * dt
     const acceleration = gravity * dt
-    const estuary = this.beach.coast === 3
+    const estuary = this.beach.river
     const seaDrag = 1 / (1 + dt * (estuary ? 0.17 : 0.3))
     // More resistance on the steep final reach keeps the flow attached
     // to the bends. The gentler headwaters need less to sustain a current.
@@ -348,13 +351,13 @@ export class Flow {
   // Runoff reaches excavations, natural hollows and the river first.
   // Exposed high sand absorbs the rain without gaining a permanent film.
   rain(dt, intensity) {
-    const { h, base, barrier, coast, wet } = this.beach
+    const { h, base, barrier, wet } = this.beach
     const { depth } = this
     const amount = dt * intensity
     for (let j = 1; j < N - 1; j++) {
       const z = AXIS[j]
-      const river = coast === 3 && z > mouthZ
-      const bank = river ? riverLevel(z) : 0
+      const river = this.beach.river && z > mouthZ
+      const bank = river ? this.beach.river.level(z) : 0
       const r = rainRadius[j]
       for (let i = 1, k = j * N + 1; i < N - 1; i++, k++) {
         if (barrier[k] || h[k] < -1.5) continue
@@ -384,7 +387,7 @@ export class Flow {
       // Run the river twice per tick without increasing the stable step
       // size or speeding up offshore waves. Include a strip of surf so the
       // mouth drains on both passes. Its outer edge is shared only once.
-      if (this.beach.coast === 3) {
+      if (this.beach.river) {
         this.advance(dt / n, tide, riverStart, area)
         this.boundaries(tide, sourceRate)
       }
@@ -396,7 +399,7 @@ export class Flow {
   // height so the crest travels toward the land instead of forming a puddle.
   wave() {
     const { h, barrier, coast } = this.beach
-    const z0 = coast === 3 ? -6.7 : coast === 0 ? -9 : -11.4
+    const z0 = this.beach.river ? -6.7 : coast === 0 ? -9 : -11.4
     for (let j = 1; j < N - 1; j++) {
       const z = AXIS[j]
       if (Math.abs(z - z0) > 3.2) continue

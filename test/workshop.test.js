@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as T from 'three'
 import { createWorkshop, workshopTypes, spanTypes } from '../src/workshop.js'
+import { sandBuildings } from '../src/construction.js'
 import { Beach } from '../src/terrain.js'
 import { Flow } from '../src/flow.js'
 import { CORE, SHELF, HALF, N, DRY, width } from '../src/grid.js'
@@ -25,6 +26,7 @@ test('every workshop model has finite, indexed geometry at both detail levels', 
       for (const variant of variants) {
         const o = kit.build(spec(type, { length: 14, size: 0.7, variant, deck: 0.1 }))
         assert.ok(o.getObjectByName('frame'), type)
+        assert.equal(!!o.getObjectByName('base'), sandBuildings.has(type), type)
         for (const child of o.children) {
           const {
             index,
@@ -105,6 +107,71 @@ test('a narrow inlet above a broad pool equalises without overshooting', () => {
   assert.ok(flow.depth[from] < 0.5)
   assert.ok(flow.depth[from] + 1e-7 >= flow.depth[to])
   assert.ok(Math.abs(volume(flow) - before) < 1e-7)
+})
+
+test('a flowing spout follows the receiving surface, freezes on pause and releases its resources', () => {
+  const { flow, kit } = basin()
+  for (const type of ['flume', 'pump']) {
+    const o = kit.build(spec(type, { rotation: Math.PI / 2 }))
+    o.rotation.y = Math.PI / 2
+    o.position.y = 1
+    const tick = (dt = 1 / 30) => kit.tick(o, flow, dt, 1)
+    assert.equal(tick(), undefined)
+    assert.equal(o.getObjectByName('stream'), undefined)
+    flow.depth.fill(0.1)
+    o.userData.flowRate = 0.18
+    const hit = tick()
+    const stream = o.getObjectByName('stream')
+    const { fall, reach, travel, rate } = stream.material.uniforms
+    assert.ok(stream.visible && stream.material.isShaderMaterial && stream.material.transparent)
+    assert.ok(rate.value > 0 && rate.value < 1)
+    assert.equal(reach.value > 0, type === 'flume')
+    assert.ok(Math.abs(hit.x) < 1e-6 && Math.abs(hit.z + 2 + reach.value) < 1e-6)
+    const distance = travel.value, drop = fall.value
+    tick(0)
+    assert.equal(travel.value, distance)
+    flow.depth.fill(0.73)
+    assert.ok(Math.abs(tick().y - 0.73) < 1e-6)
+    assert.ok(travel.value > distance && fall.value < drop)
+    o.userData.spec.enabled = false
+    assert.equal(tick(), undefined)
+    assert.equal(stream.visible, false)
+    let disposed = 0
+    for (const resource of [stream.material, stream.geometry])
+      resource.addEventListener('dispose', () => disposed++)
+    kit.release(o)
+    assert.equal(disposed, 2)
+  }
+})
+
+test('the stream bends around a rotated wheel and falls freely again after removal', () => {
+  const { flow, kit } = basin()
+  const o = kit.build(spec('flume'))
+  const wheel = kit.build(spec('waterwheel'))
+  const scene = new T.Group().add(o, wheel)
+  o.position.y = 1.1
+  o.userData.flowRate = 0.18
+  wheel.rotation.y = Math.PI / 2
+  const tick = () => kit.tick(o, flow, 1 / 30, 2)
+  flow.depth.fill(0.2)
+  for (const side of [1, -1]) {
+    wheel.position.set(2.3 - 0.79 * side, 0.25, 0)
+    const hit = tick()
+    assert.equal(hit.wheel, wheel)
+    assert.equal(hit.side, side)
+    assert.ok(Math.abs(hit.x - wheel.position.x - side * 1.137) < 1e-6)
+    assert.ok(Math.abs(hit.z) < 1e-6)
+  }
+  wheel.position.z = 1
+  assert.equal(tick().wheel, null)
+  wheel.position.z = 0
+  assert.equal(tick().wheel, wheel)
+  scene.remove(wheel)
+  const free = tick()
+  assert.equal(free.wheel, null)
+  assert.ok(free.x > 2 && free.x < 2.49)
+  assert.equal(o.getObjectByName('stream').material.uniforms.wheel.value.w, 0)
+  assert.ok(flow.depth.every((v) => v === Math.fround(0.2)))
 })
 
 test('gravity, pump lift, orientation, switch and solid ports determine discharge', () => {
