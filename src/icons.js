@@ -1,6 +1,9 @@
 // Small icons share the same pen width. The larger tool illustrations are
 // individual shapes, drawn at a nominal 64px, with a light source at top left.
 const paths = {
+  travel:
+    '<path d="M12 2v20M2 12h20M8.8 5.3 12 2l3.2 3.3M8.8 18.7 12 22l3.2-3.3M5.3 8.8 2 12l3.3 3.2m13.4-6.4L22 12l-3.3 3.2"/>',
+  atlas: '<path d="M2.5 5 9 2.8l6 2.2 6.5-2.2v16.1L15 21.2 9 19l-6.5 2.2ZM9 3v16m6-14v16"/>',
   undo: '<path d="M9 4 3 10l6 6M4 10h10a7 7 0 0 1 7 7v2"/>',
   redo: '<path d="m15 4 6 6-6 6m5-6H10a7 7 0 0 0-7 7v2"/>',
   sound:

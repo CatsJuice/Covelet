@@ -37,9 +37,9 @@ const frag = /*glsl*/ `
 uniform sampler2D sceneCopy;
 uniform sampler2D mirror;
 uniform mat4 mirrorMatrix;
-uniform vec3 eye;
+uniform vec3 heading;
 uniform vec2 resolution;
-uniform vec2 scale;
+uniform vec2 focal;
 uniform vec4 ripples[5];
 varying float energy;
 vec2 sampleSlope(vec2 p, float t){
@@ -50,6 +50,8 @@ vec2 sampleSlope(vec2 p, float t){
 }
 void main(){
   vec2 p=wPos.xz;
+  vec3 eye=normalize(cameraPosition-wPos);
+  vec2 scale=focal*gl_FragCoord.w;
   vec4 f=texture2D(field,fieldUv(p));
   float depth=wPos.y-f.r;
   if(f.a<.18 || depth<-.005)discard;
@@ -108,7 +110,7 @@ void main(){
   vec3 reflected=mix(sky,reflection.rgb,reflection.a);
   color=mix(color,reflected,below*clamp(fresnel+.31*reflection.a+.024,0.,.82));
   // Long bands of sun glints break into small highlights, not solid white paint.
-  vec3 sun=normalize(vec3(-eye.x+.22,.72,-eye.z-.17));
+  vec3 sun=normalize(vec3(-heading.x+.22,.72,-heading.z-.17));
   float spec=pow(max(0.,dot(ray,sun)),465.);
   float fleck=smoothstep(.735,.94,noise2d(q*vec2(13.,18.)+vec2(.7,-2.2)*t));
   color+=mix(vec3(1.,.987,.88),vec3(1.,.68,.41),sunset)*below*(spec*.30+fleck*spec*1.4+.06*disturbance);
@@ -133,13 +135,13 @@ void main(){
 }
 `
 
-export function createOcean(beach, base, common, ground) {
+export function createOcean(beach, base, common, ground, region) {
   const field = base.field.value
   const flowData = new Uint8Array(N * N * 4)
   const motion = new T.DataTexture(flowData, N, N)
   motion.minFilter = motion.magFilter = T.LinearFilter
   const waterScene = new T.Scene()
-  const mirrorCamera = new T.OrthographicCamera()
+  const mirrorCamera = new T.PerspectiveCamera()
   const mirrored = new T.WebGLRenderTarget(580, 360)
   const size = new T.Vector2(),
     look = new T.Vector3(),
@@ -151,9 +153,9 @@ export function createOcean(beach, base, common, ground) {
     sceneCopy: { value: null },
     mirror: { value: mirrored.texture },
     mirrorMatrix: { value: new T.Matrix4() },
-    eye: { value: new T.Vector3() },
+    heading: { value: new T.Vector3() },
     resolution: { value: size },
-    scale: { value: new T.Vector2() },
+    focal: { value: new T.Vector2() },
     ripples: { value: rings },
     river: { value: 0 },
     swell: { value: 1 },
@@ -181,38 +183,42 @@ export function createOcean(beach, base, common, ground) {
     const { depth, vx, vz } = flow
     const { h, water, wet, packed } = beach
     const f = field.image.data
-    for (let i = 0, k = 0; i < h.length; i++, k += 4) {
-      const waterHere = depth[i] > 0.001
-      let value = water[i]
-      if (!waterHere) {
-        // Expand the surface one cell past the shoreline. Depth testing
-        // cuts out the true sloping bank without a staircase at cell edges.
-        let sum = 0,
-          n = 0
-        if (i % N && depth[i - 1] > 0.001) {
-          sum += water[i - 1]
-          n++
-        }
-        if (i % N !== N - 1 && depth[i + 1] > 0.001) {
-          sum += water[i + 1]
-          n++
-        }
-        if (depth[i - N] > 0.001) {
-          sum += water[i - N]
-          n++
-        }
-        if (depth[i + N] > 0.001) {
-          sum += water[i + N]
-          n++
-        }
-        value = n ? sum / n : h[i] - 0.035
-        f[k + 3] = n ? 0x3800 : 0
-      } else f[k + 3] = 0x3c00
-      f[k] = half(h[i])
-      f[k + 1] = half(wet[i] + packed[i] / 525)
-      f[k + 2] = half(value)
-      flowData[k] = clamp(128 + vx[i] * 48, 0, 255)
-      flowData[k + 1] = clamp(128 + vz[i] * 48, 0, 255)
+    const { x0, x1, z0, z1 } = region
+    for (let row = z0; row <= z1; row++) {
+      const end = row * N + x1
+      for (let i = row * N + x0, k = i * 4; i <= end; i++, k += 4) {
+        const waterHere = depth[i] > 0.001
+        let value = water[i]
+        if (!waterHere) {
+          // Expand the surface one cell past the shoreline. Depth testing
+          // cuts out the true sloping bank without a staircase at cell edges.
+          let sum = 0,
+            n = 0
+          if (i % N && depth[i - 1] > 0.001) {
+            sum += water[i - 1]
+            n++
+          }
+          if (i % N !== N - 1 && depth[i + 1] > 0.001) {
+            sum += water[i + 1]
+            n++
+          }
+          if (depth[i - N] > 0.001) {
+            sum += water[i - N]
+            n++
+          }
+          if (depth[i + N] > 0.001) {
+            sum += water[i + N]
+            n++
+          }
+          value = n ? sum / n : h[i] - 0.035
+          f[k + 3] = n ? 0x3800 : 0
+        } else f[k + 3] = 0x3c00
+        f[k] = half(h[i])
+        f[k + 1] = half(wet[i] + packed[i] / 525)
+        f[k + 2] = half(value)
+        flowData[k] = clamp(128 + vx[i] * 48, 0, 255)
+        flowData[k + 1] = clamp(128 + vz[i] * 48, 0, 255)
+      }
     }
     motion.needsUpdate = field.needsUpdate = true
   }
@@ -228,8 +234,11 @@ export function createOcean(beach, base, common, ground) {
       dirty = true
     }
     camera.getWorldDirection(look)
-    uniforms.eye.value.copy(look).negate()
-    uniforms.scale.value.set(1 / (camera.right - camera.left), 1 / (camera.top - camera.bottom))
+    uniforms.heading.value.copy(look).negate()
+    uniforms.focal.value.set(
+      camera.projectionMatrix.elements[0] * 0.5,
+      camera.projectionMatrix.elements[5] * 0.5,
+    )
     renderer.render(scene, camera)
     renderer.copyFramebufferToTexture(copy)
     if (dirty || clock - reflectionAt > 0.23) {

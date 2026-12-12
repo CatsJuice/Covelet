@@ -38,6 +38,10 @@ export function createHUD(state, actions) {
         <span><b><span id="place"></span>${icon('down')}</b>
         <small>${icon('wave')}<span id="tide"></span></small></span>
       </button>
+      <div id="navigation" class="paper">
+        <button id="travel" aria-pressed="false" data-tip="拖动画面或点击居中 · G">${icon('travel')}移动</button>
+        <button id="atlas" data-tip="打开地图，点击前往 · M">${icon('atlas')}全图</button>
+      </div>
     </div>
     <div class="row top right">
       <button id="stars" class="paper" data-tip="寻找海星" aria-label="寻找海星">
@@ -115,7 +119,8 @@ export function createHUD(state, actions) {
   document.addEventListener('pointerdown', hideHint)
 
   function options() {
-    const tool = state.tool
+    const tool = state.moving ? 'travel' : state.tool
+    el('travel').setAttribute('aria-pressed', !!state.moving)
     const chip = (tag, i, title, chosen) =>
       `<button data-${tag}="${i}" class="chip" aria-pressed="${chosen}">${title}</button>`
     const size =
@@ -209,20 +214,30 @@ export function createHUD(state, actions) {
         ${coast === 0 || coast === 3 ? '<button class="soft" data-action="sample">恢复示例场景</button>' : ''}
         <button class="soft warn" data-action="empty">从空沙滩开始</button>`,
       )
+    } else if (which === 'atlas') {
+      html = section(
+        beaches[coast] + ' · 全图',
+        `<canvas id="chart" aria-label="点击地图切换视角中心"></canvas>
+        <p class="chart-hint">点地图前往建造 · 白框是当前视野</p>
+        <button class="soft" data-action="origin">${icon('home')} 回到初始视角</button>`,
+      )
     } else if (which === 'help') {
       const touch = matchMedia('(pointer:coarse)').matches
       const rows = touch
         ? [
-            ['单指轻点或拖动', '使用当前工具'],
+            ['移动模式', '轻点居中，拖动平移'],
+            ['全图', '轻点任意位置前往'],
             ['双指滑动', '平移视角'],
             ['双指捏合或旋转', '缩放或转向'],
             ['拖动城墙工具', '连接两端'],
           ]
         : [
-            ['左键点击或拖动', '使用当前工具'],
+            ['移动 G / 全图 M', '平移或跳转到远处'],
+            ['WASD / 方向键', '平移视角'],
+            ['右键单击', '设为视角中心'],
             ['右键拖动', '旋转视角'],
             ['中键 / 空格 + 拖动', '平移视角'],
-            ['滚轮 / 触控板', '缩放'],
+            ['滚轮 / 触控板', '围绕指针缩放'],
             ['1 – 9', '切换工具'],
             ['R / F', '旋转物件 / 视角复位'],
             ['⌘ / Ctrl + Z', '撤销，加 Shift 重做'],
@@ -287,6 +302,7 @@ export function createHUD(state, actions) {
       )
     }
     modal.innerHTML = html
+    if (which === 'atlas') actions.chart(el('chart'))
     if (!modal.open) modal.showModal()
     actions.leave()
   }
@@ -306,8 +322,11 @@ export function createHUD(state, actions) {
     const d = button.dataset,
       act = d.action || button.id
     if (act !== 'photo') actions.click()
-    if (['where', 'help', 'stars', 'settings', 'empty', 'sample'].includes(act)) show(act)
-    else if (act === 'close') modal.close()
+    if (['where', 'atlas', 'help', 'stars', 'settings', 'empty', 'sample'].includes(act)) show(act)
+    else if (act === 'origin') {
+      modal.close()
+      actions.home()
+    } else if (act === 'close') modal.close()
     else if (act === 'sound') actions.option('audio')
     else if (d.tune) {
       actions.tune(d.tune, +d.value)

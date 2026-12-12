@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { AXIS, Beach, CORE, DRY, HALF, N, grid } from '../src/terrain.js'
+import { AXIS, Beach, CORE, DRY, HALF, N, grid, SHELF, FAR_STEP, brushRadius } from '../src/terrain.js'
 
 const cell = (x, z) => Math.round(grid(x)) + Math.round(grid(z)) * N
 
@@ -198,4 +198,97 @@ test('all maps allow underwater construction, removal and digging at all four ex
         assert.equal(b.height(x, z), dug)
       }
   }
+})
+
+test('449 saves preserve the shelf boundary, RLE depth, a dry hole and hardened terrain', () => {
+  const b = new Beach(3)
+  const size = 449,
+    cells = size * size
+  const oldIndex = (x, z) => Math.round(grid(x)) - 80 + (Math.round(grid(z)) - 80) * size
+  const k = oldIndex(25, -30),
+    dry = oldIndex(-10, -5)
+  // Original two-byte run words, including a singleton between long spans.
+  const words = []
+  function run(count, mm) {
+    while (count > 0) {
+      const n = Math.min(count, 32767)
+      words.push(0x8000 | n, mm)
+      count -= n
+    }
+  }
+  run(k, 1777)
+  words.push(2431)
+  run(dry - k - 1, 1777)
+  words.push(0)
+  run(cells - dry - 1, 1777)
+  const liquid = btoa(String.fromCharCode(...words.flatMap((n) => [n & 255, n >> 8])))
+  b.decode({ coast: 3, gridSize: size, liquid, edits: [0, -1200, cells - 1, 913, k, -2189], hard: [k, 144] })
+  assert.equal(b.height(-SHELF, -SHELF), Math.fround(-1.2))
+  assert.equal(b.height(SHELF, SHELF), Math.fround(0.913))
+  assert.equal(b.h[cell(25, -30)], Math.fround(-2.189))
+  assert.equal(b.packed[cell(25, -30)], 144)
+  assert.ok(Math.abs(b.water[cell(25, -30)] - 0.242) < 0.0001)
+  assert.equal(b.water[cell(-10, -5)], DRY)
+  assert.ok(b.water[cell(0, -90)] > b.h[cell(0, -90)])
+  assert.ok(b.water[b.index(b.sourceX(96), 96)] > 0)
+})
+
+test('the smallest brush still edits the centres of far quads on every map', () => {
+  const far = SHELF + 74.5 * FAR_STEP
+  assert.equal(brushRadius(CORE, 0, 0.55), 0.55)
+  assert.ok(brushRadius(far, far, 0.55) > 0.8)
+  assert.equal(brushRadius(far, far, 1.65), 1.65)
+  for (const map of [0, 1, 2, 3]) {
+    const b = new Beach(map)
+    for (const [x, z] of [
+      [far, far],
+      [-far, -far],
+      [far, -far],
+      [-far, far],
+      [SHELF + 0.375, 12],
+      [2, -far],
+    ]) {
+      const height = b.height(x, z)
+      b.sculpt('dig', x, z, 0.55, 1)
+      assert.ok(b.height(x, z) < height - 0.09)
+      b.sculpt('press', x, z, 0.55, 1)
+      assert.ok(b.packed[b.index(x, z)] > 0)
+      b.sculpt('sand', x, z, 0.55, 2)
+      assert.ok(b.height(x, z) > height)
+    }
+  }
+})
+
+test('short walls and small arches have separate solid and open footprints in outer water', () => {
+  const b = new Beach()
+  const x = 97.359,
+    z = -88.391
+  const middle = b.index(x, z)
+  for (const rotation of [0, 0.32, 0.78, 1.11, 2.4]) {
+    const piece = { x, z, deck: 0.2, size: 0.7, length: 0.4, rotation }
+    b.setStructures([{ ...piece, type: 'wall' }])
+    assert.equal(b.barrier[middle], 1)
+    b.setStructures([{ ...piece, type: 'gate' }])
+    assert.equal(b.barrier[middle], 0)
+    assert.ok(b.barrier.reduce((sum, d) => sum + d, 0) >= 2)
+    b.setStructures([{ ...piece, type: 'sluice', length: 6.5 }])
+    assert.equal(b.barrier[middle], 1)
+    b.setStructures([{ ...piece, type: 'sluice', length: 6.5, open: true }])
+    assert.equal(b.barrier[middle], 0)
+  }
+})
+
+test('609 depth coding preserves signed steps, repeats, absolute values and wet cells', () => {
+  const b = new Beach()
+  const depth = new Float32Array(N * N)
+  depth.set([0.06, 0.123, 0.059, 0.124, 0.124, 0.124, 0, 0.15, 16.384, 1.18])
+  for (let i = 10000; i < 180000; i++) depth[i] = 1.8 + 0.02 * Math.sin(i * 0.12)
+  const snap = b.encode({ depth })
+  assert.ok(snap.liquid.length < 250000)
+  b.decode(snap)
+  assert.ok(
+    depth.every((d, i) =>
+      d ? Math.abs(b.water[i] - b.h[i] - d) < 0.00051 && b.wet[i] === 1 : b.water[i] === DRY && b.wet[i] === 0,
+    ),
+  )
 })

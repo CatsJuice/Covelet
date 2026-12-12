@@ -1,7 +1,6 @@
-import { footprint } from './view.js'
 import { createOcean } from './water.js'
 import * as T from 'three'
-import { N, SPAN, HALF, STEP, CORE, OUTER_STEP, AXIS, width, grid } from './grid.js'
+import { N, SPAN, HALF, STEP, CORE, OUTER_STEP, SHELF, FAR_STEP, AXIS, width, grid } from './grid.js'
 
 function randomTexture() {
   const size = 256,
@@ -53,7 +52,8 @@ uniform float clock;
 varying vec3 wPos;
 vec2 fieldUv(vec2 p){
   vec2 center=clamp(p,vec2(-${CORE}.),vec2(${CORE}.));
-  return (center/${STEP}+(p-center)/${OUTER_STEP})/${N}. + .5;
+  vec2 shelf=clamp(p,vec2(-${SHELF}.),vec2(${SHELF}.));
+  return (center/${STEP}+(shelf-center)/${OUTER_STEP}+(p-shelf)/${FAR_STEP})/${N}. + .5;
 }
 float noise2d(vec2 p){
   vec2 f = fract(p);
@@ -143,18 +143,21 @@ export function createCoast(scene, beach) {
   // around the current camera. Reuse the index buffer for both render passes.
   const allIndices = geometry.index.array.slice()
   geometry.index.setUsage(T.DynamicDrawUsage)
+  // Positions, normals and water texture samples outside the camera bounds
+  // can wait until the view moves. Simulation and saves still cover the world.
+  const region = { x0: 0, x1: N - 1, z0: 0, z1: N - 1 }
   let previous = ''
-  function frame(view, height, aspect) {
-    const extent = footprint(view, height, aspect)
+  function frame(view, bounds) {
     const lo = (v) => Math.floor(grid(v - 2) / 16) * 16
     const hi = (v) => Math.min(N - 1, Math.ceil(grid(v + 2) / 16) * 16)
-    const x0 = lo(view.x - extent.x),
-      x1 = hi(view.x + extent.x)
-    const z0 = lo(view.z - extent.z),
-      z1 = hi(view.z + extent.z)
+    const x0 = lo(view.x + bounds.left),
+      x1 = hi(view.x + bounds.right)
+    const z0 = lo(view.z + bounds.top),
+      z1 = hi(view.z + bounds.bottom)
     const key = [x0, x1, z0, z1].join()
     if (key === previous) return
     previous = key
+    Object.assign(region, { x0, x1, z0, z1 })
     let length = 0
     const stride = (x1 - x0) * 6
     for (let j = z0; j < z1; j++) {
@@ -166,16 +169,18 @@ export function createCoast(scene, beach) {
     geometry.index.clearUpdateRanges()
     geometry.index.addUpdateRange(0, length)
     geometry.index.needsUpdate = true
+    return true
   }
   const ground = new T.Mesh(geometry, grainMaterial(true))
   ground.receiveShadow = ground.castShadow = true
   scene.add(ground)
   function updateTerrain() {
     const h = beach.h
-    for (let j = 0; j < N; j++) {
+    const { x0, x1, z0, z1 } = region
+    for (let j = z0; j <= z1; j++) {
       const row = j * N
       const scaleZ = 1 / ((j === 0 || j === N - 1 ? 1 : 2) * width[j])
-      for (let i = 0; i < N; i++) {
+      for (let i = x0; i <= x1; i++) {
         const k = row + i
         position.array[k * 3 + 1] = h[k]
         const x =
@@ -185,8 +190,11 @@ export function createCoast(scene, beach) {
         normal.setXYZ(k, x * norm, norm, z * norm)
       }
     }
-    position.needsUpdate = normal.needsUpdate = true
-    field.needsUpdate = true
+    for (const attribute of [position, normal]) {
+      attribute.clearUpdateRanges()
+      attribute.addUpdateRange(z0 * N * 3, (z1 - z0 + 1) * N * 3)
+      attribute.needsUpdate = true
+    }
   }
 
   // Bake soft contact shadows for small shells, tower foundations and foliage.
@@ -241,7 +249,7 @@ export function createCoast(scene, beach) {
     ao.needsUpdate = true
   }
 
-  const ocean = createOcean(beach, uniforms, shared, ground)
+  const ocean = createOcean(beach, uniforms, shared, ground, region)
   updateTerrain()
   return { sand, ground, uniforms, updateTerrain, updateContacts, ocean, frame }
 }

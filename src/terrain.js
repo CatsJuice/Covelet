@@ -1,5 +1,18 @@
 import { deltaHeight, riverX, riverLevel } from './estuary.js'
-import { N, AXIS, grid, width, edge, MIN_HEIGHT, MAX_HEIGHT, DRY } from './grid.js'
+import { outerIslands } from './islands.js'
+import {
+  N,
+  AXIS,
+  grid,
+  width,
+  edge,
+  MIN_HEIGHT,
+  MAX_HEIGHT,
+  DRY,
+  brushRadius,
+  SHELF,
+  FAR_STEP,
+} from './grid.js'
 import { encodeDepth, restoreDepth, restorePairs, LEGACY_SIZE } from './storage.js'
 export * from './grid.js'
 
@@ -14,6 +27,7 @@ const offsets = [1, -1, N, -N]
 export const beaches = ['贝壳湾', '月牙滩', '双子屿', '洄湾河口']
 export function shoreHeight(x, z, coast) {
   if (coast === 3) return deltaHeight(x, z)
+  if (Math.max(Math.abs(x), Math.abs(z)) > SHELF) return outerIslands(x, z, coast)
   const bend = 0.33 * sin(x * 0.88 + z * 0.47) + 0.28 * cos(z * 1.3 - 0.25 * x) + 0.1 * sin(z * 2.2 + x * 1.9)
   let d
   if (coast === 1) {
@@ -85,6 +99,7 @@ export class Beach {
 
   sculpt(mode, x, z, r, force, level, angle = 0) {
     const { h, wet } = this
+    r = brushRadius(x, z, r)
     // Work in world units so the stroke stays circular across the grid seams.
     const x0 = Math.max(2, Math.floor(grid(x - r))),
       x1 = Math.min(N - 3, Math.ceil(grid(x + r)))
@@ -168,6 +183,19 @@ export class Beach {
       const z1 = clamp(Math.ceil(grid(s.z + radius)), 1, N - 2)
       const c = cos(s.rotation || 0),
         d = sin(s.rotation || 0)
+      const farGate = s.type === 'gate' && Math.max(Math.abs(s.x), Math.abs(s.z)) > SHELF
+      const opening = farGate ? this.index(s.x, s.z) : -1
+      if (farGate) {
+        // A small arch may be narrower than two coarse cells. Keep at least
+        // one open cell between the nearest samples of its two supports.
+        const x = AXIS[opening % N],
+          z = AXIS[Math.floor(opening / N)]
+        for (const side of [1, -1]) {
+          const foot = this.index(s.x + side * c * 0.785 * size, s.z - side * d * 0.785 * size)
+          const nearest = this.index(x + side * c * FAR_STEP, z - side * d * FAR_STEP)
+          this.barrier[foot === opening ? nearest : foot] = 1
+        }
+      }
       for (let j = z0; j <= z1; j++)
         for (let i = x0; i <= x1; i++) {
           const x = AXIS[i] - s.x,
@@ -176,17 +204,19 @@ export class Beach {
             v = Math.abs(z * c + x * d) / size
           // A thin or angled sluice must cover a connected line on coarse sand.
           // Project half a cell onto its normal to catch gaps between samples.
-          const halfCell =
-            0.51 * (Math.abs(d) * Math.max(edge[i - 1], edge[i]) + Math.abs(c) * Math.max(edge[j - 1], edge[j]))
+          const cellX = Math.max(edge[i - 1], edge[i]),
+            cellZ = Math.max(edge[j - 1], edge[j])
+          const halfCell = 0.51 * (Math.abs(d) * cellX + Math.abs(c) * cellZ)
+          const halfAlong = 0.51 * (Math.abs(c) * cellX + Math.abs(d) * cellZ)
           const solid = wall
-            ? u * size <= s.length / 2 &&
+            ? u * size <= Math.max(s.length / 2, halfAlong) &&
               v * size <= Math.max(halfCell, (s.type === 'sluice' ? 0.1 : 0.42) * size)
             : s.type === 'tower'
               ? u * u + v * v < 0.75
               : s.type === 'gate'
                 ? u >= 0.53 && u <= 1.04 && v < 0.43
                 : u >= 0.39 && u < 1.24 && v < 1
-          if (solid) this.barrier[j * N + i] = 1
+          if (solid && j * N + i !== opening) this.barrier[j * N + i] = 1
         }
     }
   }
@@ -274,7 +304,7 @@ export class Beach {
     restorePairs(this.h, edits, gridSize, 1000)
     restorePairs(this.packed, hard, gridSize, 1)
     this.setStructures(items)
-    if (!liquid || gridSize === LEGACY_SIZE) {
+    if (!liquid || gridSize !== N) {
       // Initialise the new outer ocean before overlaying the saved inner depths.
       this.water.fill(DRY)
       restorePairs(this.water, pools, gridSize, 1000)

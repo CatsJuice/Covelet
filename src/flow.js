@@ -11,16 +11,8 @@ const invWidth = Float64Array.from(width, (w) => 1 / w)
 const invEdge = Float64Array.from(edge, (dx) => (dx > 0 ? 1 / dx : 0))
 const headwater = riverLevel(HALF)
 const shelfLength = Math.round(grid(-CORE))
-
-// The outer shelf carries a slow tide as well as travelling waves. Start at
-// open sea and stop at the first bank, building or edited cell. In particular,
-// enclosed basins and channels cut by the player never get tide added locally.
-function tideRay(start, stride, h, base, barrier, depth, tide, fraction) {
-  for (let k = start, i = 0; i < shelfLength; i++, k += stride) {
-    if (h[k] > -1.5 || barrier[k] || h[k] !== base[k] || depth[k] < 0.8) break
-    depth[k] += (tide - h[k] - depth[k]) * fraction
-  }
-}
+const CANDIDATE = 1,
+  CONNECTED = 2
 
 // Limit the effective pipe depth, not the stored volume. This bounds the
 // pressure wave speed to 2.4 units/s, below the 2D CFL limit at 30 Hz.
@@ -34,6 +26,11 @@ function flux(previous, a, b, h, surface, depth, barrier, acceleration, drag) {
   const head = max(surface[a], surface[b]) - max(h[a], h[b])
   if (head <= 0) return 0
   const drop = surface[a] - surface[b]
+  // In gently moving deep water neither braking nor the donor cap can
+  // activate. Skip both clamps for the most frequent offshore case.
+  if (head >= pipeDepth && abs(drop) <= 0.018 && abs(previous) < 0.68) {
+    return previous * drag + acceleration * pipeDepth * drop
+  }
   const push = acceleration * min(head, pipeDepth) * drop
   // Damp sharp bores at dam breaks without slowing smooth river currents.
   const braking = min(0.65, acceleration * max(0, abs(drop) - 0.018))
@@ -51,7 +48,7 @@ export class Flow {
   east = new Float32Array(count)
   south = new Float32Array(count)
   surface = new Float32Array(count)
-  outgoing = new Float32Array(count)
+  tidal = new Uint8Array(count)
 
   constructor(beach) {
     this.beach = beach
@@ -78,6 +75,7 @@ export class Flow {
         if (coast !== 3 || (h[k] < 0 && z < 5)) this.ocean.push(k)
       }
     }
+    this.mapTide()
     this.boundaries(tide, sourceRate)
     if (coast === 3 && sourceRate > 0) this.seedCurrent()
     this.publish()
@@ -104,20 +102,43 @@ export class Flow {
     }
   }
 
-  boundaries(tide, sourceRate, dt = 0) {
-    const { depth, ocean, inlet } = this
-    const { h, base, barrier } = this.beach
-    if (dt) {
-      // Without this gradual offshore coupling the enlarged map would delay
-      // the tide reaching the original beach by almost half a cycle.
-      const fraction = 0.6 * dt
-      for (let i = shelfLength; i < N - shelfLength; i++) {
-        tideRay(i, N, h, base, barrier, depth, tide, fraction)
-        tideRay(count - 1 - i, -N, h, base, barrier, depth, tide, fraction)
-        tideRay(i * N, 1, h, base, barrier, depth, tide, fraction)
-        tideRay((i + 1) * N - 1, -1, h, base, barrier, depth, tide, fraction)
+  // Trace open water around the island chains after a build or brush stroke.
+  // Only untouched, connected deep water outside the original bay receives a
+  // gradual tidal correction. Enclosed pools and canals rely on flux alone.
+  mapTide() {
+    const { h, base, barrier, queue } = this.beach
+    const { tidal, ocean } = this
+    for (let j = 0; j < N; j++) {
+      const offshore = j < shelfLength || j >= N - shelfLength
+      for (let i = 0, k = j * N; i < N; i++, k++) {
+        tidal[k] =
+          (offshore || i < shelfLength || i >= N - shelfLength) &&
+          h[k] <= -1.5 &&
+          h[k] === base[k] &&
+          !barrier[k]
+            ? CANDIDATE
+            : 0
       }
     }
+    let end = 0
+    const enqueue = (k) => {
+      if (tidal[k] !== CANDIDATE) return
+      tidal[k] = CONNECTED
+      queue[end++] = k
+    }
+    for (const k of ocean) enqueue(k)
+    for (let i = 0; i < end; i++) {
+      const k = queue[i]
+      if (k % N) enqueue(k - 1)
+      if (k % N < N - 1) enqueue(k + 1)
+      if (k >= N) enqueue(k - N)
+      if (k < count - N) enqueue(k + N)
+    }
+  }
+
+  boundaries(tide, sourceRate) {
+    const { depth, ocean, inlet } = this
+    const { h, barrier } = this.beach
     for (let i = 0; i < ocean.length; i++) {
       const k = ocean[i]
       depth[k] = barrier[k] ? 0 : max(0, tide - h[k])
@@ -132,9 +153,10 @@ export class Flow {
     }
   }
 
-  advance(dt) {
-    const { depth, surface, east, south, outgoing } = this
-    const { h, barrier } = this.beach
+  advance(dt, tide) {
+    const { depth, surface, east, south, tidal } = this
+    const { h, barrier, base } = this.beach
+    const fraction = 0.6 * dt
     const acceleration = gravity * dt
     const drag = 1 / (1 + dt * (this.beach.coast === 3 ? 0.17 : 0.3))
     for (let k = 0; k < count; k++) {
@@ -142,35 +164,32 @@ export class Flow {
       surface[k] = h[k] + depth[k]
     }
 
-    // Each pair of neighbours has one shared pipe, so flux leaving one cell
-    // necessarily reaches the next. Do not connect opposite edges of a row.
-    outgoing.fill(0)
+    // Each edge belongs to its left/top cell. In row-major order the left
+    // and top fluxes already exist when computing the right and bottom ones.
+    // This lets us scale a donor's four outward fluxes together on the spot.
     for (let j = 0; j < N; j++) {
       const az = acceleration * invEdge[j]
+      const iz = invWidth[j]
       for (let i = 0, k = j * N; i < N; i++, k++) {
-        if (i < N - 1) {
-          const q = flux(east[k], k, k + 1, h, surface, depth, barrier, acceleration * invEdge[i], drag)
-          east[k] = q
-          if (q > 0) outgoing[k] += q * invWidth[i]
-          else outgoing[k + 1] -= q * invWidth[i + 1]
+        if (!depth[k] && (i === N - 1 || !depth[k + 1]) && (j === N - 1 || !depth[k + N])) {
+          east[k] = south[k] = 0
+          continue
         }
-        if (j < N - 1) {
-          const q = flux(south[k], k, k + N, h, surface, depth, barrier, az, drag)
-          south[k] = q
-          if (q > 0) outgoing[k] += q * invWidth[j]
-          else outgoing[k + N] -= q * invWidth[j + 1]
-        }
+        if (i < N - 1)
+          east[k] = flux(east[k], k, k + 1, h, surface, depth, barrier, acceleration * invEdge[i], drag)
+        if (j < N - 1) south[k] = flux(south[k], k, k + N, h, surface, depth, barrier, az, drag)
+        if (!depth[k]) continue
+        const left = i ? east[k - 1] : 0
+        const top = j ? south[k - N] : 0
+        const loss =
+          dt * ((max(0, east[k]) - min(0, left)) * invWidth[i] + (max(0, south[k]) - min(0, top)) * iz)
+        if (loss <= depth[k]) continue
+        const f = depth[k] / loss
+        if (east[k] > 0) east[k] *= f
+        if (south[k] > 0) south[k] *= f
+        if (left < 0) east[k - 1] *= f
+        if (top < 0) south[k - N] *= f
       }
-    }
-    // Scale all outward fluxes from a cell by the same factor. Splitting a
-    // very thin layer in several directions must never create negative depth.
-    for (let k = 0; k < count; k++) {
-      if (outgoing[k] * dt <= depth[k]) continue
-      const f = depth[k] / (outgoing[k] * dt)
-      if (east[k] > 0) east[k] *= f
-      if (south[k] > 0) south[k] *= f
-      if (k >= 1 && east[k - 1] < 0) east[k - 1] *= f
-      if (k >= N && south[k - N] < 0) south[k - N] *= f
     }
     for (let j = 0; j < N; j++) {
       const iz = invWidth[j]
@@ -179,7 +198,11 @@ export class Flow {
         const top = j ? south[k - N] : 0
         const d = depth[k] + dt * ((left - east[k]) * invWidth[i] + (top - south[k]) * iz)
         // Thin films sink into dry sand faster than deeper pools.
-        depth[k] = max(0, d - dt * (d < 0.012 ? 0.003 : 0.00032))
+        const dep = max(0, d - dt * (d < 0.012 ? 0.003 : 0.00032))
+        // Couple offshore water gradually while traversing the depth buffer.
+        // A stroke in progress can change the bed before mapTide runs again.
+        depth[k] =
+          tidal[k] === CONNECTED && dep > 0.8 && h[k] === base[k] ? dep + fraction * (tide - h[k] - dep) : dep
       }
     }
   }
@@ -202,11 +225,12 @@ export class Flow {
   }
 
   step(dt, tide, sourceRate = 1) {
+    if (dt === 0) this.mapTide()
     const n = Math.ceil(dt / maxStep)
     this.boundaries(tide, sourceRate)
     for (let i = 0; i < n; i++) {
-      this.advance(dt / n)
-      this.boundaries(tide, sourceRate, dt / n)
+      this.advance(dt / n, tide)
+      this.boundaries(tide, sourceRate)
     }
     this.publish()
   }

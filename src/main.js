@@ -1,4 +1,6 @@
 import './style.css'
+import { drawChart, chartPoint } from './chart.js'
+import { brushRadius } from './grid.js'
 import { createScene } from './scene.js'
 import { createSound } from './sound.js'
 import { createHUD, tools, brushTools } from './hud.js'
@@ -58,6 +60,16 @@ const ui = createHUD(state, {
     game.resetView()
     game.hidePreview()
   },
+  travel,
+  chart: (chart) => {
+    drawChart(chart, game)
+    chart.addEventListener('click', (e) => {
+      const p = chartPoint(chart, e)
+      game.focus(p.x, p.z, undefined, true)
+      ui.modal.close()
+      game.hidePreview()
+    })
+  },
   reset,
   island,
   select,
@@ -102,7 +114,11 @@ function option(key, value) {
   if (key === 'audio') sound.setEnabled(state.audio)
   applyPrefs()
 }
+function saveView() {
+  write('view' + state.coast, game.viewState())
+}
 function save() {
+  saveView()
   write('beach' + state.coast, game.snapshot())
 }
 function sync() {
@@ -152,19 +168,35 @@ function island(index, first = false) {
       ui.toast('存档无法读取，已载入初始海滩')
     }
   } else game.reset(index, !index || index === 3)
-  game.resetView()
+  game.resetView(read('view' + index))
   select(index === 3 ? 'water' : 'sand')
   applyPrefs()
   sync()
 }
 
 const pointers = new Map()
+const keys = new Set()
+const movement = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowleft', 'arrowdown', 'arrowright'])
 let drag = null,
   space = false,
   gesture = null,
   hover = null
+function cursor() {
+  canvas.style.cursor = space || state.moving ? 'grab' : 'crosshair'
+}
+function travel() {
+  if (drag || gesture) return
+  state.moving = !state.moving
+  hover = null
+  cursor()
+  game.hidePreview()
+  ui.options()
+  if (state.moving) ui.toast('拖动画面，点击想要居中的位置')
+}
 function select(tool) {
   if (drag) return
+  state.moving = false
+  cursor()
   state.tool = tool
   state.angle = 0
   if (tool === 'water') state.water = 'boat'
@@ -200,7 +232,7 @@ function photo() {
   ui.toast('照片已生成')
 }
 
-const radius = () => [0.55, 1.02, 1.65][state.radius]
+const radius = (p) => brushRadius(p.x, p.z, [0.55, 1.02, 1.65][state.radius])
 const size = () => [0.7, 1, 1.36][state.scale]
 function active() {
   return state.tool === 'water' ? state.water : state.tool === 'smooth' ? state.grade : state.tool
@@ -271,7 +303,7 @@ function blocked(s) {
     )
 }
 function showPreview(p) {
-  if (!p || ui.modal.open || space) {
+  if (!p || ui.modal.open || space || state.moving) {
     game.hidePreview()
     return
   }
@@ -283,7 +315,7 @@ function showPreview(p) {
     return
   }
   canvas.style.cursor = 'crosshair'
-  if (painting()) game.showRing(p, radius())
+  if (painting()) game.showRing(p, radius(p))
   else if (state.tool === 'erase') {
     const r = { keep: 1.64, tower: 1.08, palm: 0.7, wall: 0.75, gate: 1, rock: 0.6 }[hit?.type] || 0.42
     game.showRing(hit || p, r * (hit?.size || 1), true)
@@ -366,7 +398,7 @@ function place(p) {
   remember(drag.before)
 }
 function stamp(p, strength) {
-  game.sculpt(active(), p.x, p.z, radius(), strength, drag.start.y, drag.heading || 0)
+  game.sculpt(active(), p.x, p.z, radius(p), strength, drag.start.y, drag.heading || 0)
   drag.changed = true
 }
 function firstTouch() {
@@ -379,7 +411,7 @@ function stroke(p, time) {
   firstTouch()
   const prev = drag.last
   const d = Math.hypot(p.x - prev.x, p.z - prev.z)
-  const spacing = radius() * 0.245
+  const spacing = radius(p) * 0.245
   const count = Math.floor(d / spacing)
   if (count > 0) {
     drag.heading = Math.atan2(p.z - prev.z, p.x - prev.x)
@@ -427,7 +459,8 @@ function cancel() {
   if (drag?.changed) game.load(drag.before)
   drag = gesture = hover = null
   pointers.clear()
-  canvas.style.cursor = space ? 'grab' : 'crosshair'
+  keys.clear()
+  cursor()
   game.hidePreview()
 }
 canvas.addEventListener('contextmenu', (e) => e.preventDefault())
@@ -442,11 +475,14 @@ canvas.addEventListener('pointerdown', (e) => {
     if (drag?.changed) game.load(drag.before)
     drag = null
     gesture = gestureState()
+    gesture.anchor = game.anchorAt(gesture)
     return
   }
-  const nav = space || e.button === 1 || e.shiftKey ? 'pan' : e.button === 2 || e.ctrlKey ? 'orbit' : null
+  const nav =
+    e.button === 2 || e.ctrlKey ? 'orbit' : space || e.button === 1 || e.shiftKey || state.moving ? 'pan' : null
   if (nav) {
-    drag = { mode: nav }
+    const origin = position(e)
+    drag = { mode: nav, origin, anchor: game.anchorAt(origin), moved: false }
     canvas.style.cursor = 'grabbing'
     return
   }
@@ -460,7 +496,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (mode === 'brush') {
     drag.waiting = true
     if (e.pointerType !== 'touch') firstTouch()
-    game.showRing(start, radius())
+    game.showRing(start, radius(start))
   } else if (mode === 'place') showPreview(start)
 })
 function dragPoint(e) {
@@ -481,15 +517,17 @@ canvas.addEventListener('pointermove', (e) => {
   if (gesture) {
     if (pointers.size !== 2) return
     const next = gestureState()
-    game.pan(next.x - gesture.x, next.y - gesture.y)
-    game.zoom(next.d / gesture.d)
-    game.orbit((next.angle - gesture.angle) / 0.007, 0)
+    next.anchor = gesture.anchor
+    game.moveAnchor(gesture.anchor, next, next.d / gesture.d, next.angle - gesture.angle)
     gesture = next
     return
   }
   if (!drag) return
   if (drag.mode === 'orbit' || drag.mode === 'pan') {
-    game[drag.mode](e.clientX - prev.x, e.clientY - prev.y)
+    if (!drag.moved && Math.hypot(e.clientX - drag.origin.x, e.clientY - drag.origin.y) < 3) return
+    drag.moved = true
+    if (drag.mode === 'pan') game.moveAnchor(drag.anchor, position(e))
+    else game.orbit(e.clientX - prev.x, e.clientY - prev.y)
     return
   }
   if (drag.mode === 'star' || drag.mode === 'interact') return
@@ -503,7 +541,12 @@ canvas.addEventListener('pointerup', (e) => {
   if (!pointers.delete(e.pointerId)) return
   if (!pointers.size) gesture = null
   if (!drag) return
-  if (drag.mode === 'star') collect(drag.start.hit)
+  if (drag.mode === 'pan' || drag.mode === 'orbit') {
+    if (!drag.moved) {
+      const { x, y, z } = game.anchorAt(drag.origin, true)
+      game.focus(x, z, y)
+    }
+  } else if (drag.mode === 'star') collect(drag.start.hit)
   else if (drag.mode === 'interact') interact(drag.start.hit)
   else if (drag.mode === 'place') place(dragPoint(e))
   else if (drag.mode === 'brush') {
@@ -511,7 +554,7 @@ canvas.addEventListener('pointerup', (e) => {
     if (drag.changed) remember(drag.before)
   }
   drag = null
-  canvas.style.cursor = space ? 'grab' : 'crosshair'
+  cursor()
   game.hidePreview()
 })
 canvas.addEventListener('pointerleave', () => {
@@ -523,7 +566,8 @@ canvas.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault()
-    if (!drag) game.zoom(Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : e.deltaMode === 1 ? 0.033 : 0.00155)))
+    if (!drag && !gesture)
+      game.zoom(Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : e.deltaMode === 1 ? 0.033 : 0.00155)), position(e))
     if (!drag) {
       hover = pick(e)
       showPreview(hover)
@@ -536,6 +580,7 @@ window.addEventListener('keydown', (e) => {
   if (ui.modal.open || e.repeat) return
   const k = e.key.toLowerCase()
   if (k === 'escape') {
+    if (state.moving && !drag) travel()
     cancel()
     return
   }
@@ -546,6 +591,25 @@ window.addEventListener('keydown', (e) => {
       historyStep(e.shiftKey || k === 'y' ? 'redo' : 'undo')
     }
     return
+  }
+  if (movement.has(k)) {
+    e.preventDefault()
+    if (!keys.size)
+      game.walk(
+        k === 'd' || k === 'arrowright' ? 1 : k === 'a' || k === 'arrowleft' ? -1 : 0,
+        k === 's' || k === 'arrowdown' ? 1 : k === 'w' || k === 'arrowup' ? -1 : 0,
+        0.035,
+      )
+    keys.add(k)
+    hover = null
+    game.hidePreview()
+    return
+  }
+  if (k === 'g') travel()
+  if (k === 'm') ui.show('atlas')
+  if (['+', '=', '-'].includes(k)) {
+    game.zoom(k === '-' ? 1 / 1.22 : 1.22)
+    game.hidePreview()
   }
   if (k === ' ' && !e.target.closest('button')) {
     e.preventDefault()
@@ -562,9 +626,10 @@ window.addEventListener('keydown', (e) => {
   if (k >= '1' && k <= '9' && k.length === 1) select(tools[+k - 1][0])
 })
 window.addEventListener('keyup', (e) => {
+  keys.delete(e.key.toLowerCase())
   if (e.key === ' ') {
     space = false
-    canvas.style.cursor = 'crosshair'
+    cursor()
   }
 })
 window.addEventListener('blur', () => {
@@ -574,9 +639,24 @@ window.addEventListener('blur', () => {
 window.addEventListener('pagehide', save)
 
 let last = performance.now()
+let seenView = 0,
+  saveAfter = 0
+const pressed = (a, b) => Number(keys.has(a) || keys.has(b))
 function frame(t) {
   const dt = Math.min((t - last) * 0.001, 0.12)
   last = t
+  if (keys.size && !ui.modal.open && !drag && !gesture) {
+    const right = pressed('d', 'arrowright') - pressed('a', 'arrowleft')
+    const down = pressed('s', 'arrowdown') - pressed('w', 'arrowup')
+    if (right || down) game.walk(right, down, dt)
+  }
+  if (seenView !== game.viewRevision) {
+    seenView = game.viewRevision
+    saveAfter = t + 350
+  } else if (saveAfter && t >= saveAfter) {
+    saveAfter = 0
+    saveView()
+  }
   if (drag?.mode === 'brush') {
     if (drag.waiting && t >= drag.next - 95) firstTouch()
     if (t >= drag.next) stroke(drag.point, t)

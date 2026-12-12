@@ -1,36 +1,122 @@
 import { HALF, MAX_HEIGHT, MIN_HEIGHT } from './grid.js'
 
 export const LOOK_HEIGHT = 1.07
-// Keep a full brush (including the slope relaxation around it) on the mesh
-// at every screen corner. The camera can still pan past the original beach.
-const limit = HALF - 3
-const rise = Math.max(MAX_HEIGHT - LOOK_HEIGHT, LOOK_HEIGHT - MIN_HEIGHT)
-const clamp = (x, r) => Math.min(r, Math.max(-r, x))
+export const MIN_ZOOM = 0.17,
+  MAX_ZOOM = 4.5
+export const MIN_PITCH = 0.36,
+  MAX_PITCH = 1.48
+const limit = HALF - 4
+const { sin, cos, tan, atan, max, min, abs } = Math
+const clamp = (n, lo, hi) => max(lo, min(hi, n))
 
-// An orthographic screen rectangle cuts a longer footprint at shallow pitch.
-// Project the highest AND lowest possible ground, including underwater cuts.
-export function footprint({ yaw, pitch }, height, aspect) {
-  const c = Math.abs(Math.cos(yaw)),
-    s = Math.abs(Math.sin(yaw))
-  const along = (height * 0.5) / Math.sin(pitch) + rise / Math.tan(pitch)
-  const across = height * 0.5 * aspect
-  return { x: across * c + along * s, z: across * s + along * c }
+// Height is the world-space height of the focal plane. Keep a mild
+// perspective at normal zoom, narrowing the lens when close to the sand
+// or looking low enough that a corner would otherwise cross the horizon.
+function lens(view, aspect, height) {
+  const y = view.y ?? LOOK_HEIGHT
+  const s = sin(view.pitch),
+    c = cos(view.pitch)
+  const halfTangent = min(0.305 * clamp(1.6 / aspect, 0.55, 1.24), 0.54 * tan(view.pitch))
+  const distance = max(height / (2 * halfTangent), (MAX_HEIGHT + 1.65 - y) / s, 9)
+  const tangent = height / (2 * distance)
+  return {
+    aspect,
+    height,
+    distance,
+    tangent,
+    fov: (360 * atan(tangent)) / Math.PI,
+    s,
+    c,
+    sy: sin(view.yaw),
+    cy: cos(view.yaw),
+    eyeY: y + s * distance,
+  }
+}
+
+// Intersection of a screen ray (NDC) with a horizontal plane, relative
+// to the current pivot. Used for both map limits and cursor anchoring.
+export function offsetAt(lens, nx, ny, y) {
+  const { aspect, distance, tangent, s, c, sy, cy, eyeY } = lens
+  const t = (eyeY - y) / (s - ny * tangent * c)
+  const radial = distance * c - t * (c + ny * tangent * s)
+  const across = nx * aspect * tangent * t
+  return { x: sy * radial + cy * across, z: cy * radial - sy * across }
+}
+
+function measure(view, aspect, height) {
+  const f = lens(view, aspect, height)
+  let left = Infinity,
+    right = -Infinity,
+    top = Infinity,
+    bottom = -Infinity
+  for (const nx of [-1, 1])
+    for (const ny of [-1, 1])
+      for (const y of [MIN_HEIGHT, MAX_HEIGHT]) {
+        const p = offsetAt(f, nx, ny, y)
+        left = min(left, p.x)
+        right = max(right, p.x)
+        top = min(top, p.z)
+        bottom = max(bottom, p.z)
+      }
+  return { ...f, left, right, top, bottom }
+}
+export function constrain(view, f) {
+  view.x = clamp(view.x, -limit - f.left, limit - f.right)
+  view.z = clamp(view.z, -limit - f.top, limit - f.bottom)
 }
 
 export function fitView(view, aspect) {
-  const { yaw, pitch, zoom } = view
-  const c = Math.abs(Math.cos(yaw)),
-    s = Math.abs(Math.sin(yaw))
-  const halfX = 0.5 * (aspect * c + s / Math.sin(pitch))
-  const halfZ = 0.5 * (aspect * s + c / Math.sin(pitch))
-  const atDepth = rise / Math.tan(pitch)
-  const roomX = limit - s * atDepth,
-    roomZ = limit - c * atDepth
-  const nominal = Math.max(12.7, Math.min(18, 20.4 / aspect), 12.4 / aspect)
-  const height = Math.min(nominal / zoom, roomX / halfX, roomZ / halfZ)
-  // Do not accumulate dead wheel travel when the window itself limits zoom.
-  view.zoom = nominal / height
-  view.x = clamp(view.x, Math.max(0, roomX - halfX * height))
-  view.z = clamp(view.z, Math.max(0, roomZ - halfZ * height))
-  return height
+  const nominal = max(12.7, min(18, 20.4 / aspect), 12.4 / aspect)
+  view.pitch = clamp(view.pitch, MIN_PITCH, MAX_PITCH)
+  view.zoom = clamp(view.zoom, MIN_ZOOM, MAX_ZOOM)
+  // Keep the focal point reachable even at the widest angle. Wide windows,
+  // portrait phones, and very low pitches have different limiting corners.
+  const fits = (f) => max(abs(f.left), abs(f.right), abs(f.top), abs(f.bottom)) <= limit
+  let f = measure(view, aspect, nominal / view.zoom)
+  if (!fits(f)) {
+    let lo = 0,
+      hi = f.height
+    for (let i = 0; i < 15; i++) {
+      const mid = (lo + hi) / 2
+      if (fits(measure(view, aspect, mid))) lo = mid
+      else hi = mid
+    }
+    f = measure(view, aspect, lo)
+    view.zoom = nominal / lo
+  }
+  constrain(view, f)
+  return f
+}
+
+export function anchorView(view, f, anchor, nx, ny) {
+  const delta = offsetAt(f, nx, ny, anchor.y)
+  view.x = anchor.x - delta.x
+  view.z = anchor.z - delta.z
+  constrain(view, f)
+}
+
+export function setCamera(camera, view, f) {
+  camera.aspect = f.aspect
+  camera.fov = f.fov
+  camera.position.set(view.x + f.sy * f.c * f.distance, f.eyeY, view.z + f.cy * f.c * f.distance)
+  camera.lookAt(view.x, view.y ?? LOOK_HEIGHT, view.z)
+  camera.updateProjectionMatrix()
+  camera.updateMatrixWorld()
+}
+
+// On a deliberate jump near a map edge, bring the requested point into
+// the middle before clamping. The last few units are the brush margin.
+export function centerView(view, x, z, aspect) {
+  for (;;) {
+    view.x = x
+    view.z = z
+    fitView(view, aspect)
+    if (
+      Math.abs(view.x - x) + Math.abs(view.z - z) < 0.001 ||
+      (view.zoom >= MAX_ZOOM && view.pitch >= MAX_PITCH)
+    )
+      break
+    view.pitch = min(MAX_PITCH, max(view.pitch, 0.8) + 0.11)
+    view.zoom = min(MAX_ZOOM, view.zoom * 1.26)
+  }
 }

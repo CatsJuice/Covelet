@@ -4,7 +4,7 @@ import { buildSluice } from './sluice.js'
 import { createReef } from './reef.js'
 import * as T from 'three'
 import { Beach, tideAt, clamp, HALF, MAX_HEIGHT, MIN_HEIGHT } from './terrain.js'
-import { fitView, LOOK_HEIGHT } from './view.js'
+import { fitView, centerView, LOOK_HEIGHT, offsetAt, anchorView, setCamera } from './view.js'
 import { createCoast } from './coast.js'
 import { createCastleKit, starterCastle } from './castle.js'
 import { createBeachKit } from './beach.js'
@@ -114,7 +114,7 @@ export function createScene(canvas) {
   renderer.shadowMap.type = T.PCFShadowMap
   renderer.shadowMap.autoUpdate = false
   const scene = new T.Scene()
-  const camera = new T.OrthographicCamera(-10, 10, 6, -6, 0.1, 190)
+  const camera = new T.PerspectiveCamera(34, 1, 0.08, 1200)
   // Layer 1 contains submerged foundations, excluded from reflections.
   camera.layers.enable(1)
   const beach = new Beach()
@@ -171,36 +171,34 @@ export function createScene(canvas) {
   }
   sunlight(false)
 
-  const defaultCamera = { yaw: 0.385, pitch: 0.607, x: 0, z: 0, zoom: 1 }
+  const defaultCamera = { yaw: 0.385, pitch: 0.69, x: 0, y: LOOK_HEIGHT, z: 0, zoom: 1 }
   const view = { ...defaultCamera }
-  let viewportHeight,
-    homeView = true
+  let lens,
+    homeView = true,
+    revision = 0,
+    regionChanged = false
   function homePosition() {
     if (beach.coast !== 3) return defaultCamera
     return canvas.clientWidth < canvas.clientHeight * 0.88
-      ? { yaw: 0.545, pitch: 0.815, x: -0.35, z: 0.84, zoom: 0.8 }
-      : { yaw: 1.4, pitch: 0.83, x: -0.42, z: 1.25, zoom: 0.77 }
+      ? { yaw: 0.545, pitch: 0.85, x: -0.35, y: LOOK_HEIGHT, z: 0.84, zoom: 0.8 }
+      : { yaw: 1.4, pitch: 0.83, x: -0.42, y: LOOK_HEIGHT, z: 1.25, zoom: 0.77 }
   }
-  function updateCamera() {
-    const aspect = canvas.clientWidth / canvas.clientHeight
-    const height = fitView(view, aspect)
-    viewportHeight = height
-    camera.top = height / 2
-    camera.bottom = -height / 2
-    camera.left = (-height * aspect) / 2
-    camera.right = -camera.left
-    camera.updateProjectionMatrix()
-    const d = cos(view.pitch) * 92
-    camera.position.set(
-      view.x + sin(view.yaw) * d,
-      LOOK_HEIGHT + sin(view.pitch) * 92,
-      view.z + cos(view.yaw) * d,
+  function updateCamera(anchor, pixel) {
+    const w = canvas.clientWidth,
+      h = canvas.clientHeight
+    if (!w || !h) return
+    lens = fitView(view, w / h)
+    if (anchor) anchorView(view, lens, anchor, (2 * pixel.x) / w - 1, 1 - (2 * pixel.y) / h)
+    setCamera(camera, view, lens)
+    const { left, right, top, bottom } = lens
+    frameSun(
+      view.x + (left + right) * 0.5,
+      view.z + (top + bottom) * 0.5,
+      max(14, 0.5 * Math.hypot(right - left, bottom - top)),
     )
-    camera.lookAt(view.x, LOOK_HEIGHT, view.z)
-    frameSun(view.x, view.z, max(14, 0.5 * Math.hypot(height * aspect, height / sin(view.pitch))))
-    camera.updateMatrixWorld()
-    coast.frame(view, height, aspect)
+    if (coast.frame(view, lens)) regionChanged = true
     ocean.invalidate()
+    revision++
   }
   function resize() {
     if (homeView) Object.assign(view, homePosition())
@@ -212,29 +210,65 @@ export function createScene(canvas) {
   }
   resize()
   window.addEventListener('resize', resize)
-  const resetView = () => {
-    homeView = true
-    Object.assign(view, homePosition())
+  function resetView(saved) {
+    homeView = !saved || !['yaw', 'pitch', 'x', 'y', 'z', 'zoom'].every((k) => Number.isFinite(saved[k]))
+    Object.assign(view, homeView ? homePosition() : saved)
+    updateCamera()
+  }
+  const viewState = () => (homeView ? null : { ...view })
+  const viewCorners = () =>
+    [
+      [-1, 1],
+      [1, 1],
+      [1, -1],
+      [-1, -1],
+    ].map(([i, j]) => {
+      const d = offsetAt(lens, i, j, view.y)
+      return { x: view.x + d.x, z: view.z + d.z }
+    })
+  function anchorAt(pixel, objects = false) {
+    const p = pick(pixel.x, pixel.y, objects ? 'objects' : 'ground')
+    if (p.point && p.point.y >= (p.water?.y ?? p.y)) return p.point
+    return p.water || p
+  }
+  function focus(x, z, y, fromChart = false) {
+    homeView = false
+    view.x = x
+    view.z = z
+    view.y = clamp(y ?? max(beach.height(x, z), beach.water[beach.index(x, z)]), MIN_HEIGHT, MAX_HEIGHT)
+    if (fromChart) {
+      // A map jump leaves enough detail to start building immediately.
+      view.pitch = max(view.pitch, 0.8)
+      view.zoom = clamp(view.zoom, 0.78, 1.6)
+    }
+    centerView(view, x, z, canvas.clientWidth / canvas.clientHeight)
     updateCamera()
   }
   function orbit(dx, dy) {
     homeView = false
     view.yaw -= dx * 0.007
-    view.pitch = clamp(view.pitch + dy * 0.006, 0.32, 1.48)
+    view.pitch += dy * 0.006
     updateCamera()
   }
-  function zoom(multiplier) {
+  function moveAnchor(anchor, pixel, scale = 1, turn = 0) {
     homeView = false
-    view.zoom = clamp(view.zoom * multiplier, 0.52, 3.75)
-    updateCamera()
+    view.zoom *= scale
+    view.yaw -= turn
+    updateCamera(anchor, pixel)
   }
-  function pan(dx, dy) {
+  function zoom(factor, pixel) {
+    if (pixel) moveAnchor(anchorAt(pixel, true), pixel, factor)
+    else {
+      homeView = false
+      view.zoom *= factor
+      updateCamera()
+    }
+  }
+  function walk(horizontal, vertical, dt) {
+    const step = (dt * lens.height * 0.82) / Math.hypot(horizontal, vertical)
+    view.x += step * (horizontal * lens.cy + vertical * lens.sy)
+    view.z += step * (-horizontal * lens.sy + vertical * lens.cy)
     homeView = false
-    const u = viewportHeight / canvas.clientHeight
-    const a = -dx * u,
-      b = (-dy * u) / sin(view.pitch)
-    view.x += cos(view.yaw) * a + sin(view.yaw) * b
-    view.z += -sin(view.yaw) * a + cos(view.yaw) * b
     updateCamera()
   }
 
@@ -397,7 +431,7 @@ export function createScene(canvas) {
     const ny = 1 - 2 * clamp(cy / canvas.clientHeight, 0, 1)
     raycaster.setFromCamera({ x: nx, y: ny }, camera)
     const ray = raycaster.ray
-    const atY = (y) => (y - ray.origin.y) / ray.direction.y
+    const atY = (y) => max(0, (y - ray.origin.y) / ray.direction.y)
     if (plane != null) {
       const { x, z } = ray.at(atY(plane), new V())
       const y = beach.height(x, z),
@@ -420,7 +454,7 @@ export function createScene(canvas) {
     ray.at(t, probe)
     const p = { x: probe.x, z: probe.z, y: probe.y }
     const surface = new V()
-    for (let d = atY(MAX_HEIGHT + 0.1); d < t; d += 0.055) {
+    for (let d = atY(MAX_HEIGHT + 1); d < t; d += 0.055) {
       ray.at(d, surface)
       const level = beach.water[beach.index(surface.x, surface.z)]
       if (level < surface.y) continue
@@ -649,22 +683,27 @@ export function createScene(canvas) {
       if (surgeTime > 6) surgeTime = -1
     }
     elapsed += dt
-    if (elapsed >= 1 / 30 - 0.0001 || dirty) {
+    // Avoid subdividing a 33.4ms frame twice. Keep input responsive when
+    // the browser falls behind instead of growing a queue of physics steps.
+    const advance = elapsed >= 1 / 30 - 0.0001 || dirty
+    let eroded = false
+    if (advance) {
+      const step = min(elapsed, 1 / 30)
+      elapsed = min(1 / 30, max(0, elapsed - step))
       if (dirty) beach.setStructures(items())
       const pulse = surgeTime >= 0 ? 0.36 * sin((Math.PI * surgeTime) / 6) ** 2 : 0
       const level = tideAt(tideTime) * (0.56 + 0.44 * settings.swell) + pulse
       coast.uniforms.sea.value = level
-      flow.step(elapsed, level, settings.source)
-      const eroded = beach.weather(elapsed, flow, settings.erode, !!coast.uniforms.sunset.value)
-      if (dirty || eroded) {
-        coast.updateTerrain()
-        objects.children.forEach((o) => align(o, o.userData.spec))
-        renderer.shadowMap.needsUpdate = true
-      }
-      ocean.update(flow)
-      elapsed = 0
-      dirty = false
+      flow.step(step, level, settings.source)
+      eroded = beach.weather(step, flow, settings.erode, !!coast.uniforms.sunset.value)
     }
+    if (dirty || eroded || regionChanged) {
+      coast.updateTerrain()
+      if (dirty || eroded) objects.children.forEach((o) => align(o, o.userData.spec))
+      renderer.shadowMap.needsUpdate = true
+    }
+    if (advance || regionChanged) ocean.update(flow)
+    dirty = regionChanged = false
     ocean.uniforms.swell.value = settings.swell + (surgeTime >= 0 ? 0.44 : 0)
     ocean.uniforms.rush.value = surgeTime >= 0 ? min(1, 6 - surgeTime) : 0
     coast.uniforms.clock.value = clock
@@ -714,7 +753,15 @@ export function createScene(canvas) {
     settings,
     tick,
     orbit,
-    pan,
+    anchorAt,
+    moveAnchor,
+    focus,
+    walk,
+    viewState,
+    viewCorners,
+    get viewRevision() {
+      return revision
+    },
     zoom,
     resetView,
     snapshot,
