@@ -3,7 +3,7 @@ import { drawChart, chartPoint } from './chart.js'
 import { brushRadius } from './grid.js'
 import { createScene } from './scene.js'
 import { createSound } from './sound.js'
-import { createHUD, tools, brushTools } from './hud.js'
+import { createHUD, tools, brushTools, normalizeUiScale } from './hud.js'
 import { beaches, mix } from './terrain.js'
 
 const canvas = document.getElementById('game')
@@ -50,6 +50,7 @@ const state = {
   erode: true,
   audio: true,
   ...prefs,
+  uiScale: normalizeUiScale(prefs.uiScale),
 }
 const ui = createHUD(state, {
   click: () => sound.play('click'),
@@ -84,7 +85,8 @@ const ui = createHUD(state, {
   },
   tune: (key, value) => {
     state[key] = value
-    applyPrefs()
+    if (key === 'uiScale') savePrefs()
+    else applyPrefs()
   },
   photo,
 })
@@ -98,15 +100,19 @@ function write(key, value) {
     warned = true
   }
 }
+function savePrefs() {
+  const { coast, audio, tide, erode, dusk, source, swell, sandTone, uiScale } = state
+  write('prefs', { coast, audio, tide, erode, dusk, source, swell, sandTone, uiScale, mapRevision: 2 })
+}
 function applyPrefs() {
-  const { coast, audio, tide, erode, dusk, source, swell, sandTone } = state
+  const { tide, erode, dusk, source, swell, sandTone } = state
   game.sunlight(dusk)
   game.settings.tide = tide
   game.settings.erode = erode
   game.settings.source = source
   game.settings.swell = swell
   game.sandTone(sandTone)
-  write('prefs', { coast, audio, tide, erode, dusk, source, swell, sandTone, mapRevision: 2 })
+  savePrefs()
   ui.update()
 }
 function option(key, value) {

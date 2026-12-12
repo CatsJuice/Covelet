@@ -77,6 +77,11 @@ svg {
 #dock {
   bottom: max(var(--pad), env(safe-area-inset-bottom));
 }
+/* Keep the canvas, dialog and pointer coordinates in viewport pixels. */
+.row,
+#dock {
+  zoom: var(--ui-scale, 1);
+}
 .row {
   position: fixed;
   display: flex;
@@ -353,6 +358,57 @@ dialog::backdrop {
   background: #0e424952;
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
+}
+dialog.settings::backdrop {
+  background: #0e424937;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.ui-size {
+  display: grid;
+  grid-template-columns: auto 1fr 3em;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 12px;
+}
+.ui-size input {
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  background: linear-gradient(to right, var(--sea) var(--scale-progress), #e2dccb var(--scale-progress))
+    center / 100% 7px no-repeat;
+  border-radius: 16px;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.ui-size input:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+.ui-size input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  background: white;
+  border: 4px solid var(--teal);
+  border-radius: 50%;
+  box-shadow: 0 2px 3px #254b3522;
+}
+.ui-size input::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  background: white;
+  border: 4px solid var(--teal);
+  border-radius: 50%;
+  box-shadow: 0 2px 3px #254b3522;
+}
+.ui-size output {
+  color: var(--teal);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 @keyframes enter {
   from {

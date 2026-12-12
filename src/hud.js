@@ -26,6 +26,15 @@ export const ornaments = [
   ['pebbles', '石子'],
 ]
 export const brushTools = new Set(['sand', 'dig', 'smooth'])
+const minScale = 70
+const maxScale = 100
+const scaleStep = 5
+
+export function normalizeUiScale(value) {
+  if (!Number.isFinite(value)) return 90
+  return Math.min(maxScale, Math.max(minScale, Math.round(value / scaleStep) * scaleStep))
+}
+
 const el = (id) => document.getElementById(id)
 const round = (name, tip, id = name) => `<button type="button" id="${id}" class="circle paper"
     data-tip="${tip}" aria-label="${tip}">${icon(name)}</button>`
@@ -75,6 +84,20 @@ export function createHUD(state, actions) {
   const dock = el('dock'),
     modal = el('modal'),
     tooltip = el('hint')
+  function scaleControls(value) {
+    el('hud').style.setProperty('--ui-scale', value / 100)
+    const progress = ((value - minScale) * 100) / (maxScale - minScale)
+    modal.style.setProperty('--scale-progress', progress + '%')
+  }
+  scaleControls(state.uiScale)
+  modal.addEventListener('input', (e) => {
+    if (e.target.id !== 'uiScale') return
+    const value = normalizeUiScale(e.target.valueAsNumber)
+    scaleControls(value)
+    el('uiScaleValue').value = value + '%'
+    e.target.setAttribute('aria-valuetext', value + '%')
+    actions.tune('uiScale', value)
+  })
   const section = (title, html) => `<header><h2 id="heading">${title}</h2>
     <button aria-label="关闭" data-action="close">${icon('close')}</button></header>${html}`
   let toastTimer,
@@ -257,7 +280,13 @@ export function createHUD(state, actions) {
     } else if (which === 'settings') {
       html = section(
         '海滩设置',
-        `<div class="themes">
+        `<div class="ui-size">
+          <label for="uiScale">界面大小</label>
+          <input id="uiScale" type="range" min="${minScale}" max="${maxScale}" step="${scaleStep}"
+            value="${state.uiScale}" aria-valuetext="${state.uiScale}%">
+          <output id="uiScaleValue" for="uiScale">${state.uiScale}%</output>
+        </div>
+        <div class="themes">
         <button data-dusk="0" aria-pressed="${!state.dusk}">${icon('sun')} 晴午</button>
         <button data-dusk="1" aria-pressed="${state.dusk}">${icon('sunset')} 晚霞</button></div>
         ${
@@ -301,6 +330,7 @@ export function createHUD(state, actions) {
         <button class="confirm" data-reset="${which}">确定</button></div>`,
       )
     }
+    modal.classList.toggle('settings', which === 'settings')
     modal.innerHTML = html
     if (which === 'atlas') actions.chart(el('chart'))
     if (!modal.open) modal.showModal()
