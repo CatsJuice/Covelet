@@ -8,8 +8,8 @@ export const profiles = [
   { active: 60, idle: 30, ratio: 2, pixels: 4700000, shadow: 2048 },
 ]
 
-// The simulator and touch devices share the same mobile caps. The mesh cap
-// is per axis and only affects drawing, never the simulation or save format.
+// The simulator and touch devices share a budget of 2 * segments² triangles.
+// This only affects drawing, never the simulation or save format.
 export const mobileProfiles = [
   { ratio: 1, pixels: 780000, shadow: 0, segments: 64, reflections: false },
   { ratio: 1.35, pixels: 1250000, shadow: 0, segments: 96, reflections: false },

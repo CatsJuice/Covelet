@@ -4,11 +4,39 @@ import * as T from 'three'
 import { createBeachKit } from '../src/beach.js'
 import { createCastleKit } from '../src/castle.js'
 import { createCoast } from '../src/coast.js'
+import { createTerrainMesh } from '../src/terrain-mesh.js'
 import { buildSluice } from '../src/sluice.js'
 import { AXIS, grid, N } from '../src/grid.js'
 import { mobileProfiles, pixelRatio } from '../src/performance.js'
 import { fitView, LOOK_HEIGHT } from '../src/view.js'
 import { createOcean } from '../src/water.js'
+
+test('adaptive terrain has no open interior edges across tiles and grid resolutions', () => {
+  const beach = { h: new Float32Array(N * N), base: new Float32Array(N * N) }
+  for (let i = 0; i < N; i++) beach.h[i * N + Math.floor(i * 0.7)] = -1
+  const cap = mobileProfiles[2].segments
+  const indices = new Uint16Array(6 * cap ** 2), cells = new Uint32Array((cap + 1) ** 2)
+  const build = createTerrainMesh(beach, indices, cells)
+  for (const { segments } of mobileProfiles) {
+    const { count, length } = build({ x0: 0, x1: N - 1, z0: 0, z1: N - 1 }, segments)
+    assert.ok(count > 0 && count <= cells.length && length <= 6 * segments ** 2)
+    const edges = new Set()
+    for (let i = 0; i < length; i += 3) {
+      for (let j = 0; j < 3; j++) {
+        const a = indices[i + j], b = indices[i + (j + 1) % 3]
+        assert.ok(a < count && b < count && a !== b)
+        // Neighbouring triangles must draw the same edge in opposite directions.
+        if (!edges.delete(b * count + a)) edges.add(a * count + b)
+      }
+    }
+    for (const edge of edges) {
+      const a = cells[Math.floor(edge / count)], b = cells[edge % count]
+      const outerX = a % N === b % N && (a % N === 0 || a % N === N - 1)
+      const outerZ = Math.max(a, b) < N || Math.min(a, b) >= N * (N - 1)
+      assert.ok(outerX || outerZ, `unpaired edge from cell ${a} to ${b}`)
+    }
+  }
+})
 
 test('mobile meshes cover the same camera footprint and read the original simulation cells', () => {
   const beach = { h: Float32Array.from({ length: N * N }, (_, i) => Math.sin(i / 853)) }
@@ -26,16 +54,21 @@ test('mobile meshes cover the same camera footprint and read the original simula
     coast.updateTerrain()
     const { attributes, drawRange, index } = coast.ground.geometry
     const p = attributes.position
-    const last = index.array[drawRange.count - 2]
-    assert.ok(last < p.count)
-    for (let i = 0; i <= last; i += 17) {
+    // Adaptive triangles emit shared vertices in traversal order.
+    const bounds3 = new T.Box3(), point = new T.Vector3()
+    const used = index.array.subarray(0, drawRange.count)
+    assert.ok(used.every((i) => i < p.count))
+    for (const i of used) bounds3.expandByPoint(point.fromBufferAttribute(p, i))
+    const { min, max } = bounds3
+    for (let k = 0; k < used.length; k += 17) {
+      const i = used[k]
       const x = grid(p.getX(i)), z = grid(p.getZ(i))
       assert.equal(p.getX(i), AXIS[x])
       assert.equal(p.getZ(i), AXIS[z])
       assert.equal(p.getY(i), beach.h[z * N + x])
       assert.ok(Math.abs(attributes.normal.getY(i)) <= 1)
     }
-    return { bounds: [p.getX(0), p.getZ(0), p.getX(last), p.getZ(last)], triangles: drawRange.count / 3 }
+    return { bounds: [min.x, min.z, max.x, max.z], triangles: drawRange.count / 3 }
   }
   for (const zoom of [0.8, 4.5, 0.17]) {
     view.zoom = zoom

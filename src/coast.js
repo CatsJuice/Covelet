@@ -1,6 +1,7 @@
 import { createOcean } from './water.js'
 import * as T from 'three'
 import { mobileProfiles } from './performance.js'
+import { createTerrainMesh, TILE } from './terrain-mesh.js'
 import { N, SPAN, HALF, STEP, CORE, OUTER_STEP, SHELF, FAR_STEP, AXIS, width, grid } from './grid.js'
 
 function randomTexture() {
@@ -91,7 +92,7 @@ export function createCoast(scene, beach, mobile = false) {
     const mat = new T.MeshStandardMaterial({
       color: ground ? 0xffdda0 : 0xf3c887,
       roughness: 1,
-      vertexColors: !ground,
+      vertexColors: !ground || mobile,
     })
     mat.customProgramCacheKey = () => (ground ? 'beach' : 'build')
     mat.onBeforeCompile = (shader) => {
@@ -109,7 +110,8 @@ export function createCoast(scene, beach, mobile = false) {
           '#include <color_fragment>',
           /*glsl*/ `
           #include <color_fragment>
-          vec2 pt = wPos.xz+vec2(.71,-.87)*wPos.y;
+          // Keep the grain from stretching into stripes on steep sand banks.
+          vec2 pt = wPos.xz+vec2(${ground && mobile ? '.18,-.22' : '.71,-.87'})*wPos.y;
           vec4 micro=texture2D(noiseMap,pt*.43, -.65);
           vec4 speck=texture2D(noiseMap,pt*.158, -.45);
           float fleck = smoothstep(.77,.94,speck.x);
@@ -152,17 +154,25 @@ export function createCoast(scene, beach, mobile = false) {
   geometry.setIndex(new T.BufferAttribute(indices, 1).setUsage(T.DynamicDrawUsage))
   // The camera can move outside the previous patch's computed bounds.
   geometry.boundingSphere = new T.Sphere(new T.Vector3(), SPAN)
-  const region = { x0: 0, x1: 0, z0: 0, z1: 0 }
+  const cells = mobile ? new Uint32Array(position.count) : null
+  const region = { x0: 0, x1: 0, z0: 0, z1: 0, cells, count: 0 }
   let previous = ''
-  // Each patch starts and ends on a multiple of 16. Power-of-two steps
-  // keep the same vertices under the brush as the camera pans.
-  let dx = 1,
-    dz = 1,
-    previousCols = 0,
-    previousRows = 0
+  const rebuild = mobile ? createTerrainMesh(beach, indices, cells) : null
+  // The mobile ground does not cast shadows. Bake occlusion into the edited
+  // sand and let the normal and the current sun direction light the crest.
+  const tint = mobile ? new T.BufferAttribute(new Uint8Array(position.array.length), 3, true) : null
+  if (tint) geometry.setAttribute('color', tint.setUsage(T.DynamicDrawUsage))
+  const attributes = mobile ? [position, normal, tint] : [position, normal]
+  let budget = cap, previousCols = 0, previousRows = 0
+  function uploadIndices(length) {
+    geometry.setDrawRange(0, length)
+    geometry.index.clearUpdateRanges()
+    geometry.index.addUpdateRange(0, length)
+    geometry.index.needsUpdate = true
+  }
   function frame(view, bounds, limit = cap) {
-    const lo = (v) => Math.floor(grid(v - 2) / 16) * 16
-    const hi = (v) => Math.min(N - 1, Math.ceil(grid(v + 2) / 16) * 16)
+    const lo = (v) => Math.floor(grid(v - 2) / TILE) * TILE
+    const hi = (v) => Math.min(N - 1, Math.ceil(grid(v + 2) / TILE) * TILE)
     const x0 = lo(view.x + bounds.left),
       x1 = hi(view.x + bounds.right)
     const z0 = lo(view.z + bounds.top),
@@ -171,11 +181,11 @@ export function createCoast(scene, beach, mobile = false) {
     if (key === previous) return
     previous = key
     Object.assign(region, { x0, x1, z0, z1 })
-    const step = (span) => 2 ** Math.max(0, Math.ceil(Math.log2(span / limit)))
-    dx = step(x1 - x0)
-    dz = step(z1 - z0)
-    const cols = (x1 - x0) / dx,
-      rows = (z1 - z0) / dz
+    if (mobile) {
+      budget = Math.min(cap, limit)
+      return true
+    }
+    const cols = x1 - x0, rows = z1 - z0
     // Panning without a change in patch dimensions keeps the same topology.
     if (cols === previousCols && rows === previousRows) return true
     previousCols = cols
@@ -193,34 +203,65 @@ export function createCoast(scene, beach, mobile = false) {
         indices[length++] = a + 1
       }
     }
-    geometry.setDrawRange(0, length)
-    geometry.index.clearUpdateRanges()
-    geometry.index.addUpdateRange(0, length)
-    geometry.index.needsUpdate = true
+    uploadIndices(length)
     return true
   }
   const ground = new T.Mesh(geometry, grainMaterial(true))
   ground.receiveShadow = true
   ground.castShadow = !mobile
   scene.add(ground)
+  function sandShade(k, i, j, up) {
+    const { h, base } = beach
+    if (!base) return 0
+    const lift = h[k] - base[k]
+    const reach = lift < -0.01 ? 0.75 : 0.45
+    const dx = Math.max(1, Math.round(reach / width[i]))
+    const dz = Math.max(1, Math.round(reach / width[j]))
+    const left = k - Math.min(i, dx), right = k + Math.min(N - 1 - i, dx)
+    const back = k - N * Math.min(j, dz), front = k + N * Math.min(N - 1 - j, dz)
+    if (lift < -0.01) {
+      const rim = (h[left] + h[right] + h[back] + h[front]) * 0.25
+      return Math.min(1, -lift * 0.53 + Math.max(0, rim - h[k]) * 0.75, -lift * 2)
+    }
+    // Higher neighbours shade the foot of a mound. Measure only added
+    // material so ordinary dunes and the flat top stay bright.
+    const nearby = Math.max(
+      h[left] - base[left], h[right] - base[right],
+      h[back] - base[back], h[front] - base[front],
+    )
+    const raised = Math.max(0, lift)
+    const shelter = Math.max(0, nearby - raised)
+    const slope = (1 - up) * Math.min(1, raised * 5)
+    const shade = 1.25 * shelter + 0.6 * slope
+    return shade / (1 + shade)
+  }
   function updateTerrain() {
     const h = beach.h
     const { x0, x1, z0, z1 } = region
     let vertex = 0
-    for (let j = z0; j <= z1; j += dz) {
-      const row = j * N
-      const scaleZ = 1 / ((j === 0 || j === N - 1 ? 1 : 2) * width[j])
-      for (let i = x0; i <= x1; i += dx) {
-        const k = row + i
-        position.setXYZ(vertex, AXIS[i], h[k], AXIS[j])
-        const x =
-          (h[i ? k - 1 : k] - h[i === N - 1 ? k : k + 1]) / ((i === 0 || i === N - 1 ? 1 : 2) * width[i])
-        const z = (h[j ? k - N : k] - h[j === N - 1 ? k : k + N]) * scaleZ
-        const norm = 1 / Math.sqrt(x * x + z * z + 1)
-        normal.setXYZ(vertex++, x * norm, norm, z * norm)
-      }
+    function write(k, i, j) {
+      position.setXYZ(vertex, AXIS[i], h[k], AXIS[j])
+      const x = (h[i ? k - 1 : k] - h[i === N - 1 ? k : k + 1]) / ((i === 0 || i === N - 1 ? 1 : 2) * width[i])
+      const z = (h[j ? k - N : k] - h[j === N - 1 ? k : k + N]) / ((j === 0 || j === N - 1 ? 1 : 2) * width[j])
+      const norm = 1 / Math.sqrt(x * x + z * z + 1)
+      normal.setXYZ(vertex++, x * norm, norm, z * norm)
     }
-    for (const attribute of [position, normal]) {
+    if (mobile) {
+      const { count, length } = rebuild(region, budget)
+      region.count = count
+      uploadIndices(length)
+      for (let v = 0; v < count; v++) {
+        const k = cells[v]
+        const i = k % N, j = Math.floor(k / N)
+        write(k, i, j)
+        const shade = sandShade(k, i, j, normal.getY(v))
+        tint.setXYZ(v, 1 - 0.52 * shade, 1 - 0.67 * shade, 1 - 0.76 * shade)
+      }
+    } else {
+      for (let j = z0; j <= z1; j++)
+        for (let i = x0; i <= x1; i++) write(j * N + i, i, j)
+    }
+    for (const attribute of attributes) {
       attribute.clearUpdateRanges()
       attribute.addUpdateRange(0, vertex * 3)
       attribute.needsUpdate = true

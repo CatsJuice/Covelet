@@ -329,6 +329,38 @@ export function createOcean(beach, base, common, ground, region, mobile = false)
     uniforms.sedimentField.value = sediment
   }
   const half = T.DataUtils.toHalfFloat
+  // The adaptive mesh can connect a wet vertex directly to dry sand several
+  // cells up the bank. Keep the water plane below that bank instead of
+  // interpolating up to the dry ground height. Leave the wet mask untouched.
+  const pixels = region.cells && new Uint32Array(region.cells.length)
+  let meshVersion = -1
+  function extendBanks(f, width) {
+    const { index, drawRange } = ground.geometry
+    if (index.version !== meshVersion) {
+      meshVersion = index.version
+      for (let i = 0; i < region.count; i++) {
+        const k = region.cells[i]
+        pixels[i] = 4 * ((Math.floor(k / N) - region.z0) * width + k % N - region.x0)
+      }
+    }
+    const read = T.DataUtils.fromHalfFloat
+    function lower(k, level) {
+      if (read(f[k + 2]) > level) f[k + 2] = half(level)
+    }
+    for (let i = 0; i < drawRange.count; i += 3) {
+      const a = pixels[index.array[i]], b = pixels[index.array[i + 1]], c = pixels[index.array[i + 2]]
+      const wa = f[a + 3], wb = f[b + 3], wc = f[c + 3]
+      if ((wa && wb && wc) || !(wa || wb || wc)) continue
+      const level = Math.min(
+        wa ? read(f[a + 2]) : Infinity,
+        wb ? read(f[b + 2]) : Infinity,
+        wc ? read(f[c + 2]) : Infinity,
+      )
+      if (!wa) lower(a, level)
+      if (!wb) lower(b, level)
+      if (!wc) lower(c, level)
+    }
+  }
   function update(flow, spray) {
     fitTextures()
     uniforms.river.value = beach.river ? 1 : 0
@@ -412,6 +444,7 @@ export function createOcean(beach, base, common, ground, region, mobile = false)
         flowData[pixel * 2 + 1] = clamp(128 + vz[i] * 48, 0, 255)
       }
     }
+    if (region.count && hasWater) extendBanks(f, width)
     cascades.finish(region, width, flow, beach, spray)
     uniforms.field.value.needsUpdate = true
     if (hasWater) {
