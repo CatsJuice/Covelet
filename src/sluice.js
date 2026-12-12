@@ -15,22 +15,30 @@ bevel.deleteAttribute('uv')
 const rounded = mergeVertices(bevel)
 const cylinder = new T.CylinderGeometry(1, 1, 1, 16)
 const hex = new T.CylinderGeometry(1, 1, 1, 6)
-const rim = new T.TorusGeometry(0.55, 0.073, 10, 48).rotateX(PI / 2)
-const thread = new T.TubeGeometry(
-  new T.CatmullRomCurve3(
-    Array.from(
-      { length: 145 },
-      (_, i) => new T.Vector3(0.069 * cos((i * PI) / 6), 0.61 + i * 0.015, 0.069 * sin((i * PI) / 6)),
-    ),
+const screw = new T.CatmullRomCurve3(
+  Array.from(
+    { length: 145 },
+    (_, i) => new T.Vector3(0.069 * cos((i * PI) / 6), 0.61 + i * 0.015, 0.069 * sin((i * PI) / 6)),
   ),
-  180,
-  0.014,
-  5,
 )
+const fittings = new Map()
+function wheelParts(mobile) {
+  if (!fittings.has(mobile)) {
+    fittings.set(mobile, {
+      rim: new T.TorusGeometry(0.55, 0.073, mobile ? 6 : 10, mobile ? 24 : 48).rotateX(PI / 2),
+      thread: new T.TubeGeometry(screw, mobile ? 72 : 180, 0.014, mobile ? 3 : 5),
+    })
+  }
+  return fittings.get(mobile)
+}
 
 // Bake the fittings into the rigid body they move with. Keep the bevel radius
 // independent of plank length, even for a gate across a very wide channel.
 class Parts {
+  constructor(mobile) {
+    this.mobile = mobile
+  }
+
   positions = []
   normals = []
   colors = []
@@ -64,6 +72,7 @@ class Parts {
   }
 
   box(color, x, y, z, w, h, d, radius = 0, rotZ = 0) {
+    if (this.mobile && radius < 0.03) radius = 0
     this.add(radius ? rounded : cube, color, x, y, z, w, h, d, radius, rotZ && new T.Euler(0, 0, rotZ))
   }
 
@@ -91,8 +100,8 @@ class Parts {
   }
 }
 
-function buildFrame(half) {
-  const frame = new Parts()
+function buildFrame(half, mobile) {
+  const frame = new Parts(mobile)
   for (const side of [-1, 1]) {
     const x = half * side
     frame.box(0x774631, x, -0.8, 0, 0.39, 1.6, 0.54, 0.035)
@@ -123,8 +132,8 @@ function buildFrame(half) {
   return frame.mesh('Sluice frame')
 }
 
-function buildPanel(half) {
-  const panel = new Parts(),
+function buildPanel(half, mobile) {
+  const panel = new Parts(mobile),
     width = half * 2 - 0.36
   const planks = [0x80412b, 0x95532f, 0xab6232, 0xbd763d, 0xce8844]
   panel.box(0x663924, 0, -0.6, 0, width, 1.97, 0.2)
@@ -168,8 +177,9 @@ function buildPanel(half) {
   return panel.mesh('Sluice panel')
 }
 
-function buildWheel() {
-  const wheel = new Parts(),
+function buildWheel(mobile) {
+  const { rim, thread } = wheelParts(mobile)
+  const wheel = new Parts(mobile),
     y = 3.49
   // A non-rising screw turns inside the threaded pocket of the sliding gate.
   wheel.rod(0x61442d, 0, 2.02, 0, 0.069, 2.86)
@@ -199,12 +209,12 @@ function buildWheel() {
   return wheel.mesh('Sluice handwheel', 0.23)
 }
 
-export function buildSluice(spec) {
+export function buildSluice(spec, mobile = false) {
   const half = (spec.length ?? 3) / 2
   const group = new T.Group(),
-    panel = buildPanel(half),
-    wheel = buildWheel()
-  group.add(buildFrame(half), panel, wheel)
+    panel = buildPanel(half, mobile),
+    wheel = buildWheel(mobile)
+  group.add(buildFrame(half, mobile), panel, wheel)
   let target = spec.open ? 1 : 0,
     phase = target
   function pose() {

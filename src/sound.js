@@ -7,6 +7,7 @@ export function createSound() {
     noise,
     timer,
     enabled = false,
+    paused = false,
     disposed = false
   let nextSwell = 0,
     nextCall = random(15, 38)
@@ -83,7 +84,7 @@ export function createSound() {
   }
 
   function play(event, strength = 1) {
-    if (!enabled || !ctx || document.hidden || !(strength > 0)) return
+    if (!enabled || paused || !ctx || document.hidden || !(strength > 0)) return
     const t = ctx.currentTime
     if (t - last.get(event) < (spacing[event] ?? 0.05)) return
     last.set(event, t)
@@ -132,7 +133,7 @@ export function createSound() {
   function sync() {
     if (!ctx) return
     clearTimeout(timer)
-    const active = enabled && !document.hidden
+    const active = enabled && !paused && !document.hidden
     master.gain.setTargetAtTime(active ? 0.82 : 0, ctx.currentTime, 0.016)
     if (active) {
       ctx.resume().catch(() => {})
@@ -174,5 +175,10 @@ export function createSound() {
     ctx = master = noise = null
   }
 
-  return { setEnabled, play, dispose }
+  function setPaused(value) {
+    paused = value
+    sync()
+  }
+
+  return { setEnabled, setPaused, play, dispose }
 }

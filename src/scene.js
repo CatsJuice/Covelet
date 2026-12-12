@@ -8,7 +8,7 @@ import { fitView, centerView, LOOK_HEIGHT, offsetAt, anchorView, applyViewGestur
 import { createCoast } from './coast.js'
 import { createCastleKit, starterCastle } from './castle.js'
 import { createBeachKit } from './beach.js'
-import { pixelRatio, profiles, waterSteps } from './performance.js'
+import { mobileProfiles, pixelRatio, profiles, waterSteps } from './performance.js'
 
 const { cos, sin, abs, max, min } = Math
 const castleTypes = new Set(['tower', 'wall', 'keep', 'gate', 'flag'])
@@ -108,10 +108,15 @@ function startingProps(beach, starter) {
   return list
 }
 
-export function createScene(canvas, profile = profiles[2], onResize = () => {}) {
+export function createScene(canvas, profile = profiles[2], onResize = () => {}, xhs = false) {
+  const limits = () => (xhs ? mobileProfiles[profiles.indexOf(profile)] : profile)
   const renderer = new T.WebGLRenderer({ canvas, antialias: true })
   renderer.setClearColor(0x2096c1)
-  renderer.shadowMap.enabled = true
+  if (xhs) {
+    renderer.debug.onShaderError = () => {
+      throw new Error('无法编译 WebGL 着色器')
+    }
+  }
   renderer.shadowMap.type = T.PCFShadowMap
   renderer.shadowMap.autoUpdate = false
   const scene = new T.Scene()
@@ -119,17 +124,25 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
   // Layer 1 contains submerged foundations, excluded from reflections.
   camera.layers.enable(1)
   const beach = new Beach()
-  const coast = createCoast(scene, beach)
+  const coast = createCoast(scene, beach, xhs)
   const ocean = coast.ocean
+  if (xhs) ocean.setReflections(limits().reflections)
   const flow = new Flow(beach)
   const overlays = new T.Scene()
-  const reef = createReef(scene, beach)
-  const props = createBeachKit()
-  const kit = createCastleKit(coast.sand)
+  const reef = createReef(scene, beach, xhs)
+  const props = createBeachKit(xhs)
+  const kit = createCastleKit(coast.sand, xhs)
   const hemi = new T.HemisphereLight(0xe4efff, 0xfec4a7, 1.72)
   const light = new T.DirectionalLight(0xfff2dc, 2.14)
-  light.castShadow = true
-  light.shadow.mapSize.set(profile.shadow, profile.shadow)
+  function configureShadows() {
+    const { shadow } = limits()
+    light.castShadow = renderer.shadowMap.enabled = !!shadow
+    light.shadow.map?.dispose()
+    light.shadow.map = null
+    if (shadow) light.shadow.mapSize.set(shadow, shadow)
+    renderer.shadowMap.needsUpdate = true
+  }
+  configureShadows()
   Object.assign(light.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 1, far: 47 })
   light.shadow.radius = 2.3
   light.shadow.normalBias = 0.016
@@ -197,7 +210,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
       view.z + (top + bottom) * 0.5,
       max(14, 0.5 * Math.hypot(right - left, bottom - top)),
     )
-    if (coast.frame(view, lens)) regionChanged = true
+    if (coast.frame(view, lens, limits().segments)) regionChanged = true
     ocean.invalidate()
     revision++
   }
@@ -207,7 +220,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
     const width = canvas.clientWidth,
       height = canvas.clientHeight
     if (!width || !height) return
-    const ratio = pixelRatio(profile, width, height, window.devicePixelRatio)
+    const ratio = pixelRatio(limits(), width, height, window.devicePixelRatio || 1)
     if (renderWidth === width && renderHeight === height && renderer.getPixelRatio() === ratio) return
     renderWidth = width
     renderHeight = height
@@ -218,16 +231,26 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
   }
   resize()
   // WebKit sometimes commits the final CSS size after the window resize event.
-  new ResizeObserver(resize).observe(canvas)
+  if (typeof ResizeObserver === 'function') new ResizeObserver(resize).observe(canvas)
   window.addEventListener('resize', resize)
   function setProfile(next) {
     if (profile === next) return
     profile = next
-    light.shadow.map?.dispose()
-    light.shadow.map = null
-    light.shadow.mapSize.set(profile.shadow, profile.shadow)
-    renderer.shadowMap.needsUpdate = true
+    configureShadows()
+    if (xhs) ocean.setReflections(limits().reflections)
+    // The mesh detail may change even when two tiers use the same DPR.
+    renderWidth = 0
     resize()
+  }
+  function restoreContext() {
+    // Three recreates the GL state first. Refill application-owned resources,
+    // including the cached water reflection, before accepting new input.
+    configureShadows()
+    ocean.invalidate()
+    renderWidth = 0
+    resize()
+    regionChanged = true
+    tick(0)
   }
   function resetView(saved) {
     homeView = !saved || !['yaw', 'pitch', 'x', 'y', 'z', 'zoom'].every((k) => Number.isFinite(saved[k]))
@@ -291,13 +314,15 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
   }
 
   const objects = new T.Group()
-  let contactsDirty = true
+  let contactsDirty = true,
+    instanceRevision = -1
   scene.add(objects)
   const items = () => objects.children.map((o) => o.userData.spec)
   // A water placement owns its footing. It comes away with the object
   // without overwriting the seabed, and gates retain an open central span.
   function build(s) {
-    const obj = s.type === 'sluice' ? buildSluice(s) : castleTypes.has(s.type) ? kit.build(s) : props.build(s)
+    const obj =
+      s.type === 'sluice' ? buildSluice(s, xhs) : castleTypes.has(s.type) ? kit.build(s) : props.build(s)
     if (s.deck == null || s.type === 'bridge' || s.type === 'sluice') return obj
     const size = s.size || 1
     const depth = (MAX_HEIGHT - MIN_HEIGHT + 0.4) / size
@@ -380,6 +405,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
   function refresh(initialize = false) {
     const specs = items()
     objects.updateMatrixWorld(true)
+    instanceRevision = -1
     beach.setStructures(specs)
     const level = tideAt(tideTime) * (0.56 + 0.44 * settings.swell)
     if (initialize) {
@@ -679,7 +705,9 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
       3,
     ),
   )
-  sparkleGeometry.setIndex(Array.from({ length: 8 }, (_, i) => [8, i, (i + 1) % 8]).flat())
+  const glintIndices = []
+  for (let i = 0; i < 8; i++) glintIndices.push(8, i, (i + 1) % 8)
+  sparkleGeometry.setIndex(glintIndices)
   for (let i = 0; i < 3; i++) sparkles.add(new T.Mesh(sparkleGeometry, sparkleMat))
   scene.add(sparkles)
   function glint(o, s) {
@@ -728,10 +756,19 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
     // sculpting, new camera regions and snapshots immediate.
     if (dirty || regionChanged || (pendingErosion && (clock - terrainAt >= 0.16 || !dt))) {
       coast.updateTerrain()
-      if (dirty || pendingErosion) objects.children.forEach((o) => align(o, o.userData.spec))
+      if (dirty || pendingErosion) {
+        objects.children.forEach((o) => align(o, o.userData.spec))
+        if (xhs) objects.updateMatrixWorld(true)
+        instanceRevision = -1
+      }
       pendingErosion = false
       terrainAt = clock
       renderer.shadowMap.needsUpdate = true
+    }
+    const saver = xhs && profile === profiles[0]
+    if (xhs && instanceRevision !== revision) {
+      props.syncInstances(scene, objects, limits().reflections ? null : camera, saver)
+      instanceRevision = revision
     }
     if (steps || regionChanged) ocean.update(flow)
     dirty = regionChanged = false
@@ -740,7 +777,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
     coast.uniforms.clock.value = clock
     props.update(clock)
     kit.update(clock)
-    reef.tick(clock)
+    reef.tick(clock, saver)
     sparkles.visible = false
     for (const o of objects.children) {
       const s = o.userData.spec
@@ -753,6 +790,12 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
   }
   function photo() {
     hidePreview()
+    // On mobile avoid a full-resolution reallocation or re-enabling costly
+    // effects in the middle of saving an image.
+    if (xhs) {
+      tick(0)
+      return canvas.toDataURL('image/png')
+    }
     // Take one full-resolution shot without raising the cost of normal play.
     const previous = profile
     try {
@@ -796,6 +839,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
     sandTone,
     settings,
     setProfile,
+    restoreContext,
     photo,
     tick,
     orbit,

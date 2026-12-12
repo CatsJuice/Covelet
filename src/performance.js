@@ -8,6 +8,14 @@ export const profiles = [
   { active: 60, idle: 30, ratio: 2, pixels: 4700000, shadow: 2048 },
 ]
 
+// The simulator and touch devices share the same mobile caps. The mesh cap
+// is per axis and only affects drawing, never the simulation or save format.
+export const mobileProfiles = [
+  { ratio: 1, pixels: 780000, shadow: 0, segments: 64, reflections: false },
+  { ratio: 1.35, pixels: 1250000, shadow: 0, segments: 96, reflections: false },
+  { ratio: 1.5, pixels: 1900000, shadow: 1024, segments: 160, reflections: true },
+]
+
 export function initialProfile(saved, touch) {
   return Number.isInteger(saved) && saved >= 0 && saved < profiles.length ? saved : touch ? 1 : 2
 }

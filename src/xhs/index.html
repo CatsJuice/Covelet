@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN" class="xhs">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no" />
+    <title>潮汐小筑 · Covelet</title>
+    <style>
+      #shore {
+        position: fixed;
+        top: 0; right: 0; bottom: 0; left: 0;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        text-align: center;
+        color: #165559;
+        background: linear-gradient(175deg, #b3f1eb, #68d9d0 68%, #dcfaf0 68.3%, #ffe4ae 69%);
+        font: 600 15px/1.55 system-ui, sans-serif;
+      }
+      #shore[hidden], #shore button[hidden] { display: none }
+      #shore h1 { margin: 6px 0; font-size: 29px; letter-spacing: .12em }
+      #shore p { margin: 4px 0; color: inherit }
+      #shore small { font-size: 12px; margin-top: 8px }
+      #shore button { margin-top: 14px; padding: 10px 22px; border-radius: 24px; background: #fff9e9 }
+    </style>
+    <link rel="stylesheet" href="./game.css" />
+    <script defer src="./game.js"></script>
+  </head>
+  <body>
+    <canvas id="game" aria-label="可建造沙堡的三维海滩"></canvas>
+    <div id="hud"></div>
+    <section id="shore" aria-live="polite">
+      <svg width="104" height="80" viewBox="0 0 104 80" aria-hidden="true">
+        <path d="M51 34V4" stroke="#805640" stroke-width="3" stroke-linecap="round"/>
+        <path d="M52 4l23 7-23 7" fill="#ef7451"/>
+        <path fill="#dfa363" d="M31 62V24h10v7h6v-7h10v7h6v-7h10v38z"/>
+        <path fill="#ffe4a4" d="M8 65l4-19v-9h9v7h6v-7h9v13h32V37h9v7h6v-7h9v9l4 19z"/>
+        <path fill="#ac7041" d="M44 65v-5a8 8 0 0 1 16 0v5"/>
+        <path d="M4 69q8-6 16 0t16 0 16 0 16 0 16 0 16 0" fill="none" stroke="#fff9e9" stroke-width="5" stroke-linecap="round"/>
+      </svg>
+      <h1>潮汐小筑</h1>
+      <p>堆沙堡、挖河道，放一只小船去看海。</p>
+      <p id="progress" role="status">正在准备海滩…</p>
+      <small id="hint-load">若长时间没有进入，请关闭后重试。</small>
+      <button type="button" id="retry" hidden>重新打开</button>
+    </section>
+  </body>
+</html>

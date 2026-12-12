@@ -1,5 +1,6 @@
 import { createOcean } from './water.js'
 import * as T from 'three'
+import { mobileProfiles } from './performance.js'
 import { N, SPAN, HALF, STEP, CORE, OUTER_STEP, SHELF, FAR_STEP, AXIS, width, grid } from './grid.js'
 
 function randomTexture() {
@@ -67,9 +68,9 @@ float waves(vec2 p,float t) {
 }
 `
 
-export function createCoast(scene, beach) {
+export function createCoast(scene, beach, mobile = false) {
   const shadowCanvas = document.createElement('canvas')
-  const shadowSize = 1536,
+  const shadowSize = mobile ? 1024 : 1536,
     density = shadowSize / SPAN
   shadowCanvas.width = shadowCanvas.height = shadowSize
   const ao = new T.CanvasTexture(shadowCanvas)
@@ -135,36 +136,58 @@ export function createCoast(scene, beach) {
     return mat
   }
   const sand = grainMaterial(false)
-  const geometry = new T.PlaneGeometry(SPAN, SPAN, N - 1, N - 1).rotateX(-Math.PI / 2)
-  const { position, normal } = geometry.attributes
-  position.setUsage(T.DynamicDrawUsage)
-  normal.setUsage(T.DynamicDrawUsage)
-  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) position.setXYZ(j * N + i, AXIS[i], 0, AXIS[j])
-  // Keep the whole simulation running, but draw only rows and columns
-  // around the current camera. Reuse the index buffer for both render passes.
-  const allIndices = geometry.index.array.slice()
-  geometry.index.setUsage(T.DynamicDrawUsage)
-  // Positions, normals and water texture samples outside the camera bounds
-  // can wait until the view moves. Simulation and saves still cover the world.
-  const region = { x0: 0, x1: N - 1, z0: 0, z1: N - 1 }
+  // Compact the visible patch into fixed buffers shared by land and water.
+  // The simulation, cursor and textures still use the complete world grid.
+  const cap = mobile ? mobileProfiles[2].segments : N - 1
+  const geometry = new T.BufferGeometry()
+  const position = new T.BufferAttribute(new Float32Array((cap + 1) ** 2 * 3), 3)
+  const normal = new T.BufferAttribute(new Float32Array(position.array.length), 3)
+  const indices = mobile ? new Uint16Array(cap * cap * 6) : new Uint32Array(cap * cap * 6)
+  geometry.setAttribute('position', position.setUsage(T.DynamicDrawUsage))
+  geometry.setAttribute('normal', normal.setUsage(T.DynamicDrawUsage))
+  geometry.setIndex(new T.BufferAttribute(indices, 1).setUsage(T.DynamicDrawUsage))
+  // The camera can move outside the previous patch's computed bounds.
+  geometry.boundingSphere = new T.Sphere(new T.Vector3(), SPAN)
+  const region = { x0: 0, x1: 0, z0: 0, z1: 0 }
   let previous = ''
-  function frame(view, bounds) {
+  // Each patch starts and ends on a multiple of 16. Power-of-two steps
+  // keep the same vertices under the brush as the camera pans.
+  let dx = 1,
+    dz = 1,
+    previousCols = 0,
+    previousRows = 0
+  function frame(view, bounds, limit = cap) {
     const lo = (v) => Math.floor(grid(v - 2) / 16) * 16
     const hi = (v) => Math.min(N - 1, Math.ceil(grid(v + 2) / 16) * 16)
     const x0 = lo(view.x + bounds.left),
       x1 = hi(view.x + bounds.right)
     const z0 = lo(view.z + bounds.top),
       z1 = hi(view.z + bounds.bottom)
-    const key = [x0, x1, z0, z1].join()
+    const key = [x0, x1, z0, z1, limit].join()
     if (key === previous) return
     previous = key
     Object.assign(region, { x0, x1, z0, z1 })
+    const step = (span) => 2 ** Math.max(0, Math.ceil(Math.log2(span / limit)))
+    dx = step(x1 - x0)
+    dz = step(z1 - z0)
+    const cols = (x1 - x0) / dx,
+      rows = (z1 - z0) / dz
+    // Panning without a change in patch dimensions keeps the same topology.
+    if (cols === previousCols && rows === previousRows) return true
+    previousCols = cols
+    previousRows = rows
     let length = 0
-    const stride = (x1 - x0) * 6
-    for (let j = z0; j < z1; j++) {
-      const start = (j * (N - 1) + x0) * 6
-      geometry.index.array.set(allIndices.subarray(start, start + stride), length)
-      length += stride
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++) {
+        const a = j * (cols + 1) + i,
+          b = a + cols + 1
+        indices[length++] = a
+        indices[length++] = b
+        indices[length++] = a + 1
+        indices[length++] = b
+        indices[length++] = b + 1
+        indices[length++] = a + 1
+      }
     }
     geometry.setDrawRange(0, length)
     geometry.index.clearUpdateRanges()
@@ -173,27 +196,29 @@ export function createCoast(scene, beach) {
     return true
   }
   const ground = new T.Mesh(geometry, grainMaterial(true))
-  ground.receiveShadow = ground.castShadow = true
+  ground.receiveShadow = true
+  ground.castShadow = !mobile
   scene.add(ground)
   function updateTerrain() {
     const h = beach.h
     const { x0, x1, z0, z1 } = region
-    for (let j = z0; j <= z1; j++) {
+    let vertex = 0
+    for (let j = z0; j <= z1; j += dz) {
       const row = j * N
       const scaleZ = 1 / ((j === 0 || j === N - 1 ? 1 : 2) * width[j])
-      for (let i = x0; i <= x1; i++) {
+      for (let i = x0; i <= x1; i += dx) {
         const k = row + i
-        position.array[k * 3 + 1] = h[k]
+        position.setXYZ(vertex, AXIS[i], h[k], AXIS[j])
         const x =
           (h[i ? k - 1 : k] - h[i === N - 1 ? k : k + 1]) / ((i === 0 || i === N - 1 ? 1 : 2) * width[i])
         const z = (h[j ? k - N : k] - h[j === N - 1 ? k : k + N]) * scaleZ
         const norm = 1 / Math.sqrt(x * x + z * z + 1)
-        normal.setXYZ(k, x * norm, norm, z * norm)
+        normal.setXYZ(vertex++, x * norm, norm, z * norm)
       }
     }
     for (const attribute of [position, normal]) {
       attribute.clearUpdateRanges()
-      attribute.addUpdateRange(z0 * N * 3, (z1 - z0 + 1) * N * 3)
+      attribute.addUpdateRange(0, vertex * 3)
       attribute.needsUpdate = true
     }
   }
@@ -250,7 +275,6 @@ export function createCoast(scene, beach) {
     ao.needsUpdate = true
   }
 
-  const ocean = createOcean(beach, uniforms, shared, ground, region)
-  updateTerrain()
+  const ocean = createOcean(beach, uniforms, shared, ground, region, mobile)
   return { sand, ground, uniforms, updateTerrain, updateContacts, ocean, frame }
 }

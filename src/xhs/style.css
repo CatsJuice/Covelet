@@ -1,0 +1,257 @@
+/* Only the interface moves around host controls. The world and hit tests stay full bleed. */
+:root.xhs {
+  --safe-top: var(--safe-area-inset-top, 0px);
+  --safe-right: var(--safe-area-inset-right, 0px);
+  --safe-bottom: var(--safe-area-inset-bottom, 0px);
+  --safe-left: var(--safe-area-inset-left, 0px);
+  --pad: 16px;
+}
+@supports (padding: env(safe-area-inset-top)) {
+  :root.xhs {
+    --safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+    --safe-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+    --safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+    --safe-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+  }
+}
+.xhs #hud,
+.xhs dialog {
+  top: var(--safe-top);
+  right: var(--safe-right);
+  bottom: var(--safe-bottom);
+  left: var(--safe-left);
+}
+.xhs #lower {
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+.xhs #flash {
+  top: 0;
+  bottom: 0;
+  right: 0;
+  left: 0;
+}
+.xhs dialog {
+  width: 390px;
+  max-width: calc(100vw - var(--safe-left) - var(--safe-right) - 20px);
+  max-height: calc(100vh - var(--safe-top) - var(--safe-bottom) - 24px);
+  -webkit-overflow-scrolling: touch;
+}
+.xhs #chart {
+  width: 100%;
+  height: auto;
+  max-width: 54vh;
+}
+.xhs #toast {
+  top: 100px;
+}
+.xhs .row,
+.xhs #dock,
+.xhs .choices {
+  gap: 0;
+}
+.xhs .row > * + * {
+  margin-left: var(--gap);
+}
+.xhs #options {
+  width: 100%;
+  margin-bottom: 12px;
+}
+.xhs .choices {
+  margin: 0 auto;
+  width: max-content;
+  max-width: calc(100% - 2 * var(--side-space));
+  -webkit-overflow-scrolling: touch;
+}
+.xhs .choices button + button {
+  margin-left: 2px;
+}
+.xhs nav.paper {
+  --tool: 60px;
+  grid-gap: 2px;
+  max-width: calc(100% - 2 * var(--nav-space));
+}
+.xhs .ui-size {
+  grid-gap: 12px;
+}
+.xhs button:focus {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+.xhs button:focus:not(:focus-visible) {
+  outline: none;
+}
+.xhs .locations,
+.xhs .themes {
+  grid-gap: 8px;
+}
+
+/* Match the existing narrow arrangement using the usable width even where
+   container queries, clamp(), cqw units and flex gap are unavailable. */
+:root.xhs-compact {
+  --pad: 10px;
+  --touch: 39px;
+  --gap: 6px;
+}
+.xhs-compact .row.top.left {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.xhs-compact #navigation {
+  margin: 8px 0 0;
+}
+.xhs-compact #navigation button {
+  height: 31px;
+  font-size: 12px;
+  padding: 0 7px;
+}
+.xhs-compact #toast {
+  top: calc(126px * var(--ui-scale, 1));
+}
+.xhs-compact .bottom {
+  flex-direction: column;
+  bottom: 90px;
+  margin: 0;
+}
+.xhs-compact .bottom > * + * {
+  margin: 10px 0 0;
+}
+.xhs-compact #dock {
+  --side-space: calc(var(--pad) + var(--touch) + 10px);
+  --nav-space: 8px;
+}
+.xhs-compact nav.paper {
+  --tool: 50px;
+  grid-gap: 1px;
+  padding: 4px;
+}
+.xhs-compact .tool {
+  min-height: 55px;
+  font-size: 11px;
+}
+.xhs-compact .tool svg {
+  height: 56%;
+  width: 76%;
+}
+:root.xhs-narrow {
+  --touch: 36px;
+  --gap: 4px;
+  --pad: 6px;
+}
+.xhs-narrow .location > svg {
+  display: none;
+}
+.xhs-narrow .location {
+  padding: 4px 6px;
+}
+.xhs-narrow #stars {
+  padding: 0 4px;
+}
+.xhs-narrow #stars svg {
+  width: 20px;
+  height: 20px;
+}
+.xhs-narrow dialog {
+  padding: 15px;
+}
+
+/* On landscape phones keep the tools and both side columns at the same
+   height, with one horizontally scrollable row for long option lists. */
+:root.xhs-short {
+  --pad: 8px;
+  --touch: 36px;
+}
+.xhs-short #navigation {
+  position: absolute;
+  top: 52px;
+  left: 0;
+  margin: 0;
+}
+.xhs-short .location {
+  height: 48px;
+}
+.xhs-short .location > svg {
+  height: 36px;
+  width: 36px;
+}
+.xhs-short .bottom {
+  flex-direction: column;
+  bottom: 12px;
+  margin: 0;
+}
+.xhs-short .bottom > * + * {
+  margin: 6px 0 0;
+}
+.xhs-short #dock {
+  --side-space: calc(var(--pad) + var(--touch) + 10px);
+  --nav-space: var(--side-space);
+}
+.xhs-short nav.paper {
+  --tool: 45px;
+}
+.xhs-short .tool {
+  min-height: 46px;
+  font-size: 10px;
+}
+.xhs-short .choices {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+}
+.xhs-short #options {
+  margin-bottom: 8px;
+}
+
+/* Place the beach and star counter alongside the native capsule. Older
+   WebViews without display:contents keep both groups below it. */
+@supports (display: contents) {
+  .xhs-header #hud {
+    top: var(--header-top);
+    display: grid;
+    grid-template-areas:
+      "beach stars stars stars stars"
+      "nav   nav   photo sound settings";
+    grid-template-columns: max-content 1fr repeat(3, max-content);
+    grid-template-rows: minmax(var(--header-height), max-content) max-content;
+    align-content: start;
+    align-items: center;
+    justify-items: start;
+    grid-gap: 8px var(--gap);
+  }
+  .xhs-header .row.top {
+    display: contents;
+    zoom: 1;
+  }
+  .xhs-header .row.top > .paper {
+    margin: 0;
+    zoom: var(--ui-scale, 1);
+  }
+  .xhs-header #where {
+    grid-area: beach;
+    margin-left: var(--pad);
+    scale: 1;
+  }
+  .xhs-header #stars {
+    grid-area: stars;
+    margin: 0;
+  }
+  .xhs-header #navigation {
+    grid-area: nav;
+    position: static;
+    margin: 0 0 0 var(--pad);
+  }
+  .xhs-header #photo { grid-area: photo; }
+  .xhs-header #sound { grid-area: sound; }
+  .xhs-header #settings {
+    grid-area: settings;
+    margin-right: var(--pad);
+  }
+  .xhs-inline #hud {
+    grid-template-areas: "beach nav . stars photo sound settings .";
+    grid-template-columns: max-content max-content 1fr repeat(4, max-content) var(--header-end);
+    grid-template-rows: minmax(var(--header-height), max-content);
+  }
+  .xhs-inline #navigation {
+    margin-left: 0;
+  }
+}

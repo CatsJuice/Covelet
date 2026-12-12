@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:xhs": "vite build --config vite.xhs.config.js",
+    "check:xhs": "node --check dist-xhs/game.js && python3 scripts/package_xhs.py --check && python3 -B -m unittest discover -s test",
+    "package:xhs": "npm run build:xhs && node --check dist-xhs/game.js && python3 scripts/package_xhs.py",
     "preview": "vite preview",
     "test": "node --test"
   },

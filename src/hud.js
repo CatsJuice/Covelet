@@ -126,6 +126,7 @@ export function createHUD(state, actions) {
   }
   function updateInsets() {
     hideHint()
+    if (document.documentElement.classList.contains('xhs')) return
     const style = getComputedStyle(hud)
     const left = parseFloat(style.left),
       right = parseFloat(style.right)
@@ -140,7 +141,7 @@ export function createHUD(state, actions) {
     }
   }
   updateInsets()
-  new ResizeObserver(updateInsets).observe(hud)
+  if (typeof ResizeObserver === 'function') new ResizeObserver(updateInsets).observe(hud)
   window.addEventListener('resize', updateInsets)
   window.addEventListener('pageshow', updateInsets)
   hud.addEventListener('pointerover', (event) => {
@@ -156,7 +157,7 @@ export function createHUD(state, actions) {
         const width = tooltip.offsetWidth
         const x = rect.left + (rect.width - width) / 2 - safe.left
         tooltip.style.left = Math.max(8, Math.min(safe.width - width - 8, x)) + 'px'
-        let y = rect.y < innerHeight / 2 ? rect.bottom + 14 : rect.top - tooltip.offsetHeight - 14
+        let y = rect.top < innerHeight / 2 ? rect.bottom + 14 : rect.top - tooltip.offsetHeight - 14
         if (dock.contains(btn)) y = dock.getBoundingClientRect().top - tooltip.offsetHeight - 12
         tooltip.style.top = Math.max(8, Math.min(safe.height - tooltip.offsetHeight - 8, y - safe.top)) + 'px'
         tooltip.classList.add('show')
@@ -216,7 +217,7 @@ export function createHUD(state, actions) {
       html += ['小', '中', '大']
         .map(
           (label, i) =>
-            `<button aria-label="${label}号" data-tip="${label}号" class="dot" data-size="${i}" aria-pressed="${k === i}"><span style="width:${9 + 5 * i}px"></span></button>`,
+            `<button aria-label="${label}号" data-tip="${label}号" class="dot" data-size="${i}" aria-pressed="${k === i}"><span style="width:${9 + 5 * i}px;height:${9 + 5 * i}px"></span></button>`,
         )
         .join('')
     }
@@ -249,6 +250,7 @@ export function createHUD(state, actions) {
   function show(which) {
     hideHint()
     const { coast, found } = state
+    const notice = actions.storageNotice?.()
     const segmented = (title, key, choices) =>
       `<div class="tuning"><span>${title}</span><div>${choices.map(([value, label]) => `<button data-tune="${key}" data-value="${value}" aria-pressed="${state[key] === value}">${label}</button>`).join('')}</div></div>`
 
@@ -256,7 +258,7 @@ export function createHUD(state, actions) {
     if (which === 'where') {
       html = section(
         '选择海滩',
-        `<p>每片海滩会在这台设备上独立保存。</p>
+        `<p>${notice || '每片海滩会在这台设备上独立保存。'}</p>
         <div class="locations">${beaches
           .map(
             (label, i) => `<button data-coast="${i}" aria-pressed="${i === coast}">
@@ -298,7 +300,7 @@ export function createHUD(state, actions) {
         '操作指南',
         `<p>选「玩水」放船、倒水，或从一岸拖到另一岸搭桥、建闸。直接点水闸就能开关，点船可以停泊和起航。</p>
           <dl>${rows.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>
-          <p>远处的沙地和海底也能开挖。水中建造会自动加基座，搁浅的船遇水就能起航。点左上角可换海滩，进度自动保存。</p>`,
+          <p>远处的沙地和海底也能开挖。水中建造会自动加基座，搁浅的船遇水就能起航。点左上角可换海滩。${notice || '进度自动保存。'}</p>`,
       )
     } else if (which === 'stars') {
       html = section(
@@ -387,7 +389,8 @@ export function createHUD(state, actions) {
     hideHint()
     const d = button.dataset,
       act = d.action || button.id
-    if (act !== 'photo') actions.click()
+    if (act === 'photo') return // Each host binds the photo button directly.
+    actions.click()
     if (['where', 'atlas', 'help', 'stars', 'settings', 'empty', 'sample'].includes(act)) show(act)
     else if (act === 'origin') {
       modal.close()
@@ -429,7 +432,7 @@ export function createHUD(state, actions) {
     } else if (act) actions[act]?.()
   })
   function flash() {
-    el('flash').animate([{ opacity: 0.68 }, { opacity: 0 }], { duration: 280, easing: 'ease-out' })
+    el('flash').animate?.([{ opacity: 0.68 }, { opacity: 0 }], { duration: 280, easing: 'ease-out' })
   }
   function setTide(label) {
     if (el('tide').textContent !== label) el('tide').textContent = label

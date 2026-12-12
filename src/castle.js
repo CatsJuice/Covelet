@@ -21,6 +21,10 @@ export const starterCastle = [
 // Build the entire sand sculpture as one indexed mesh. A warmer occlusion tint
 // in crevices keeps the relief legible even when the sun is behind the camera.
 class Sculpture {
+  constructor(mobile) {
+    this.mobile = mobile
+  }
+
   positions = []
   colors = []
   indices = []
@@ -57,6 +61,7 @@ class Sculpture {
 
   // Profiles are read from the bottom up around a vertical axis.
   round(x, y, z, profile, segments = 40) {
+    if (this.mobile) segments /= 2
     this.loft(profile, (r, h, shade) =>
       Array.from({ length: segments }, (_, i) => {
         const a = (TAU * i) / segments
@@ -68,6 +73,7 @@ class Sculpture {
 
   // Rounded rectangular loft. Each profile entry is width, depth, elevation, tint.
   block(x, y, z, profile, bevel, angle = 0, steps = 3) {
+    if (this.mobile) steps = 1
     this.loft(profile, (w, d, h, shade) => {
       const r = Math.min(bevel, w * 0.49, d * 0.49)
       const row = []
@@ -104,8 +110,8 @@ class Sculpture {
       depth: depth - 2 * bevel,
       bevelSize: bevel,
       bevelThickness: bevel,
-      bevelSegments: 3,
-      curveSegments: 12,
+      bevelSegments: this.mobile ? 1 : 3,
+      curveSegments: this.mobile ? 6 : 12,
     })
     const { position } = geo.attributes
     for (let i = 0; i < position.count; i++) {
@@ -142,6 +148,9 @@ function windows(sand, count, sill, spring, radius) {
   // Share the four corner indices with the neighbouring sector. This avoids a
   // vertical normal seam on the round wall, even under grazing light.
   const corners = []
+  // Match the number of segments in each sector to the tower rings.
+  const steps = sand.mobile ? 4 : 8
+  const end = 2 * steps + 1
   for (let sector = 0; sector < count; sector++) {
     const center = (TAU * sector) / count
     const point = (u, y, depth, shade) => {
@@ -151,14 +160,14 @@ function windows(sand, count, sill, spring, radius) {
     }
     function arch(r, bottom, top, depth, shade, outer = false) {
       const row = []
-      for (let i = 0; i <= 8; i++) {
-        row.push(point(r * (i / 4 - 1), bottom, depth, outer ? 0.95 : shade))
+      for (let i = 0; i <= steps; i++) {
+        row.push(point(r * ((2 * i) / steps - 1), bottom, depth, outer ? 0.95 : shade))
       }
-      for (let i = 0; i <= 8; i++) {
+      for (let i = 0; i <= steps; i++) {
         row.push(
           point(
-            outer ? r * (1 - i / 4) : r * cos((Math.PI * i) / 8),
-            top + (outer ? 0 : r * sin((Math.PI * i) / 8)),
+            outer ? r * (1 - (2 * i) / steps) : r * cos((Math.PI * i) / steps),
+            top + (outer ? 0 : r * sin((Math.PI * i) / steps)),
             depth,
             outer ? 0.79 : shade,
           ),
@@ -168,10 +177,10 @@ function windows(sand, count, sill, spring, radius) {
     }
     const edge = arch((Math.PI * 0.72) / count, 0.45, 1.84, 0, 1, true)
     const next = (sector + 1) % count
-    corners[sector] ??= [edge[0], edge[17]]
-    corners[next] ??= [edge[8], edge[9]]
-    ;[edge[0], edge[17]] = corners[sector]
-    ;[edge[8], edge[9]] = corners[next]
+    corners[sector] ??= [edge[0], edge[end]]
+    corners[next] ??= [edge[steps], edge[steps + 1]]
+    ;[edge[0], edge[end]] = corners[sector]
+    ;[edge[steps], edge[steps + 1]] = corners[next]
     const outside = arch(radius + 0.047, sill - 0.047, spring, 0, 1)
     const lip = arch(radius + 0.011, sill - 0.011, spring, 0.009, 1.06)
     const reveal = arch(radius - 0.012, sill + 0.012, spring, 0.039, 0.76)
@@ -404,8 +413,9 @@ function keep(sand) {
   }
 }
 
-function pennantGeometry(width, height, offset) {
-  const geometry = new THREE.PlaneGeometry(width, height, 24, 6)
+function pennantGeometry(width, height, offset, mobile) {
+  const columns = mobile ? 12 : 24
+  const geometry = new THREE.PlaneGeometry(width, height, columns, mobile ? 4 : 6)
   const p = geometry.attributes.position
   const uv = geometry.attributes.uv
   const colors = []
@@ -415,7 +425,7 @@ function pennantGeometry(width, height, offset) {
     const tip = 1 - Math.abs(v - 0.5) * 2
     const x = width * u * (1 - 0.23 * tip * u ** 5)
     p.setXYZ(i, x, offset + p.getY(i) * (1 - 0.22 * u), 0)
-    const rim = i % 25 === 2 || i % 25 === 3
+    const rim = u >= 2 / 24 && u <= 3 / 24
     const color = new THREE.Color(rim ? '#ffdda1' : '#f54d40')
     colors.push(color.r, color.g, color.b)
   }
@@ -423,7 +433,7 @@ function pennantGeometry(width, height, offset) {
   return geometry
 }
 
-export function createCastleKit(sandMaterial) {
+export function createCastleKit(sandMaterial, mobile = false) {
   const clock = { value: 0 }
   const poleMaterial = new THREE.MeshStandardMaterial({ color: 0xab5e30, roughness: 0.84 })
   const cloth = new THREE.MeshStandardMaterial({
@@ -455,13 +465,13 @@ export function createCastleKit(sandMaterial) {
     pole.position.y = 0.554
     const knob = new THREE.Mesh(new THREE.SphereGeometry(0.053, 10, 7), poleMaterial)
     knob.position.y = 1.16
-    mast.add(pole, knob, new THREE.Mesh(pennantGeometry(0.844, 0.425, 0.899), cloth))
+    mast.add(pole, knob, new THREE.Mesh(pennantGeometry(0.844, 0.425, 0.899, mobile), cloth))
     group.add(mast)
   }
 
   function build({ type, size = 1, length = 3, variant = 0 }) {
     const group = new THREE.Group()
-    const sand = new Sculpture()
+    const sand = new Sculpture(mobile)
     switch (type) {
       case 'tower':
         tower(sand, variant === 1)

@@ -37,6 +37,7 @@ const frag = /*glsl*/ `
 uniform sampler2D sceneCopy;
 uniform sampler2D mirror;
 uniform mat4 mirrorMatrix;
+uniform bool useMirror;
 uniform vec3 heading;
 uniform vec2 resolution;
 uniform vec2 focal;
@@ -104,9 +105,12 @@ void main(){
   vec3 normal=normalize(vec3(slope.x,1.,slope.y));
   vec3 ray=reflect(-eye,normal);
   float fresnel=.026+.72*pow(1.-max(0.,dot(normal,eye)),4.);
-  vec4 projected=mirrorMatrix*vec4(p.x,-f.b,p.y,1.);
-  vec2 reflectionUv=projected.xy/projected.w*.5+.5;
-  vec4 reflection=texture2D(mirror,reflectionUv+scale*(slope*.86));
+  vec4 reflection=vec4(0.);
+  if(useMirror){
+    vec4 projected=mirrorMatrix*vec4(p.x,-f.b,p.y,1.);
+    vec2 reflectionUv=projected.xy/projected.w*.5+.5;
+    reflection=texture2D(mirror,reflectionUv+scale*(slope*.86));
+  }
   vec3 sky=mix(vec3(.51,.83,1.),vec3(1.,.54,.32),sunset);
   vec3 reflected=mix(sky,reflection.rgb,reflection.a);
   color=mix(color,reflected,below*clamp(fresnel+.31*reflection.a+.024,0.,.82));
@@ -143,7 +147,7 @@ function capacity(length, current = 0) {
   return Math.min(N, Math.ceil(length / 64) * 64)
 }
 
-export function createOcean(beach, base, common, ground, region) {
+export function createOcean(beach, base, common, ground, region, mobile = false) {
   const waterScene = new T.Scene()
   const mirrorCamera = new T.PerspectiveCamera()
   const mirrored = new T.WebGLRenderTarget(580, 360)
@@ -155,7 +159,8 @@ export function createOcean(beach, base, common, ground, region) {
     ...base,
     motionField: { value: null },
     sceneCopy: { value: null },
-    mirror: { value: mirrored.texture },
+    mirror: { value: null },
+    useMirror: { value: !mobile },
     mirrorMatrix: { value: new T.Matrix4() },
     heading: { value: new T.Vector3() },
     resolution: { value: size },
@@ -267,8 +272,8 @@ export function createOcean(beach, base, common, ground, region) {
       copy = new T.FramebufferTexture(size.x, size.y)
       copy.magFilter = copy.minFilter = T.LinearFilter
       uniforms.sceneCopy.value = copy
-      const width = Math.min(640, size.x)
-      mirrored.setSize(width, Math.min(940, Math.round((width * size.y) / size.x)))
+      const width = Math.min(mobile ? 320 : 640, size.x)
+      mirrored.setSize(width, Math.min(mobile ? 480 : 940, Math.round((width * size.y) / size.x)))
       dirty = true
     }
     camera.getWorldDirection(look)
@@ -278,7 +283,8 @@ export function createOcean(beach, base, common, ground, region) {
       camera.projectionMatrix.elements[5] * 0.5,
     )
     renderer.copyFramebufferToTexture(copy)
-    if (dirty || clock - reflectionAt > 0.23) {
+    if (!uniforms.useMirror.value) return
+    if (dirty || clock - reflectionAt > (mobile ? 0.45 : 0.23)) {
       reflectionAt = clock
       dirty = false
       mirrorCamera.copy(camera)
@@ -297,11 +303,15 @@ export function createOcean(beach, base, common, ground, region) {
       renderer.setRenderTarget(mirrored)
       renderer.getClearColor(bg)
       renderer.setClearColor(0, 0)
-      renderer.render(scene, mirrorCamera)
-      renderer.setClearColor(bg, 1)
-      renderer.setRenderTarget(null)
-      for (const o of scene.children) if (o.userData.underwater) o.visible = true
-      ground.visible = true
+      try {
+        renderer.render(scene, mirrorCamera)
+        uniforms.mirror.value = mirrored.texture
+      } finally {
+        renderer.setClearColor(bg, 1)
+        renderer.setRenderTarget(null)
+        for (const o of scene.children) if (o.userData.underwater) o.visible = true
+        ground.visible = true
+      }
     }
   }
   function render(renderer, scene, camera, overlays) {
@@ -317,6 +327,15 @@ export function createOcean(beach, base, common, ground, region) {
     render,
     ripple,
     uniforms,
+    setReflections(enabled) {
+      if (enabled === uniforms.useMirror.value) return
+      uniforms.useMirror.value = enabled
+      if (!enabled) {
+        uniforms.mirror.value = null
+        mirrored.dispose()
+      }
+      dirty = true
+    },
     invalidate() {
       dirty = true
     },

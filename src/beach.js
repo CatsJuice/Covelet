@@ -9,6 +9,10 @@ const random = (seed) => () => (seed = (Math.imul(1664525, seed) + 1013904223) >
 
 // Bake all the little pieces of each rigid part into one vertex-coloured mesh.
 class Batch {
+  constructor(mobile = false) {
+    this.mobile = mobile
+  }
+
   positions = []
   colors = []
   indices = []
@@ -33,6 +37,10 @@ class Batch {
   }
 
   oval(p, rx, ry, rz, c, rot = null, n = 10, rows = 6) {
+    if (this.mobile) {
+      n = Math.max(4, Math.ceil(n * 0.55))
+      rows = Math.max(2, Math.ceil(rows * 0.5))
+    }
     let low
     for (let i = 0; i <= rows; i++) {
       const a = PI * (i / rows - 0.5),
@@ -49,6 +57,7 @@ class Batch {
   }
 
   stem(a, b, r0, r1, c, n = 8, tip = c) {
+    if (this.mobile) n = Math.min(n, 5)
     const orient = new THREE.Quaternion().setFromUnitVectors(V(0, 1, 0), b.clone().sub(a).normalize())
     const ring = (center, radius, tint) =>
       Array.from({ length: n }, (_, j) => {
@@ -89,6 +98,16 @@ const stones = [
 
 function rock(batch, p, s, tint, rand) {
   const angle = rand() * TAU
+  if (batch.mobile && s < 0.12) {
+    // A tiny scattered pebble occupies only a few pixels at normal zoom.
+    const top = batch.vertex(p.clone().add(V(0, s * 0.8, 0)), tint)
+    const rim = Array.from({ length: 5 }, (_, i) => {
+      const a = angle + (TAU * i) / 5
+      return batch.vertex(p.clone().add(V(cos(a) * s, -0.01, sin(a) * s * 0.8)), tint, 0.75)
+    })
+    for (let j = 0; j < 5; j++) batch.indices.push(top, rim[(j + 1) % 5], rim[j])
+    return
+  }
   const outline = Array.from({ length: 8 }, (_, i) => {
     const a = angle + (TAU * (i + rand() * 0.3)) / 8
     return V(cos(a), (rand() - 0.5) * 0.22, sin(a)).multiplyScalar(0.84 + rand() * 0.22)
@@ -122,6 +141,15 @@ function pebbleCluster(batch, variant, rand) {
 }
 
 function flower(batch, p, s, tint) {
+  if (batch.mobile) {
+    const center = batch.vertex(p, '#ffb336')
+    for (let j = 0; j < 5; j++) {
+      const a = (j * TAU) / 5
+      const petal = (t) => batch.vertex(p.clone().add(V(cos(t) * s, s * 0.28, sin(t) * s)), tint)
+      batch.indices.push(center, petal(a + 0.51), petal(a - 0.51))
+    }
+    return
+  }
   for (let j = 0; j < 5; j++) {
     const a = (j * TAU) / 5
     const q = p.clone().add(V(cos(a) * s * 0.48, s * 0.1, sin(a) * s * 0.48))
@@ -142,13 +170,15 @@ function grass(batch, p, s, rand, variant, flowering = true) {
     const len = (0.63 + rand() * 0.38) * s
     const width = (0.045 + rand() * 0.074) * s
     const tint = mix(tints[1], tints[2], rand() * 0.93)
+    if (batch.mobile && i % 2) continue
     let last
-    for (let k = 0; k <= 5; k++) {
-      const t = k / 5,
+    const steps = batch.mobile ? 2 : 5
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps,
         r = (0.15 + 0.56 * t ** 1.45) * len * d
       const h = len * (-0.083 + t * (1.05 - d * t * 0.81))
       const w = width * sin((0.08 + t * 0.92) * PI) ** 0.64
-      const row = [-1, 0, 1].map((side) => {
+      const row = (batch.mobile ? [-1, 1] : [-1, 0, 1]).map((side) => {
         const q = V(
           cos(a) * r - side * sin(a) * w,
           h - Math.abs(side) * w * 0.4,
@@ -156,7 +186,7 @@ function grass(batch, p, s, rand, variant, flowering = true) {
         )
         return batch.vertex(q.add(p), mix(tints[0], tint, t ** 0.68), 1 + 0.1 * side)
       })
-      if (last) for (let j = 0; j < 2; j++) batch.quad(last[j], last[j + 1], row[j + 1], row[j])
+      if (last) for (let j = 0; j < row.length - 1; j++) batch.quad(last[j], last[j + 1], row[j + 1], row[j])
       last = row
     }
   }
@@ -167,7 +197,7 @@ function grass(batch, p, s, rand, variant, flowering = true) {
     [0.32, 0.33, -0.12],
   ]) {
     const q = V(x * s, y * s, z * s).add(p)
-    batch.stem(p, q, s * 0.018, s * 0.012, '#85af3e', 5)
+    batch.stem(p, q, s * 0.018, s * 0.012, '#85af3e', batch.mobile ? 3 : 5)
     flower(batch, q, s * 0.111, ['#fff8de', '#ff8c77', '#fff6b6'][variant])
   }
 }
@@ -192,7 +222,7 @@ function frond(batch, p, a, length, drop, arch, w, tint, rand) {
       [0.07, 0.92],
       [0.16, 1],
     ]
-    const count = length > 2 ? 4 : 2
+    const count = batch.mobile ? 1 : length > 2 ? 4 : 2
     for (let i = 0; i < count; i++) {
       const t = 0.25 + ((i + rand() * 0.48) * 0.62) / count
       knots.push([t - 0.016, 1], [t, 0.26 + rand() * 0.44], [t + 0.018, 1])
@@ -204,14 +234,13 @@ function frond(batch, p, a, length, drop, arch, w, tint, rand) {
       const g = 0.67 + 0.37 * sin(t * PI * 0.73)
       const seam = point(t, side * 0.038)
       const rib = mix(c, '#eeec64', 0.32)
-      const row = [
-        batch.vertex(point(t, 0), rib, g * 1.16),
-        batch.vertex(seam, rib, g),
-        batch.vertex(seam, c, g * 1.13),
-        batch.vertex(point(t, side * f), c, g * (0.86 + side * 0.07)),
-      ]
+      // On small screens shade the midrib at the fold instead of drawing
+      // a second, sub-pixel ribbon on both sides of every leaf.
+      const row = [batch.vertex(point(t, 0), rib, g * 1.16)]
+      if (!batch.mobile) row.push(batch.vertex(seam, rib, g), batch.vertex(seam, c, g * 1.13))
+      row.push(batch.vertex(point(t, side * f), c, g * (0.86 + side * 0.07)))
       if (last)
-        for (const j of [0, 2]) {
+        for (let j = 0; j < row.length; j += 2) {
           if (side > 0) batch.quad(last[j], last[j + 1], row[j + 1], row[j])
           else batch.quad(last[j + 1], last[j], row[j], row[j + 1])
         }
@@ -239,7 +268,7 @@ function palm(batch, variant, rand) {
   grass(batch, V(-0.33, 0, 0.02), 0.98, rand, variant, false)
   grass(batch, V(0.27, 0, 0.28), 0.72, rand, 0)
   const p = trunk(1)
-  const crown = new Batch()
+  const crown = new Batch(batch.mobile)
   crown.oval(V(0, -0.13, 0), 0.31, 0.33, 0.31, '#809635')
   for (let i = 0; i < 5; i++) {
     const a = (i * TAU) / 5 + 0.35
@@ -312,10 +341,11 @@ function shell(batch, variant) {
   // A fluted fan with a rolled lip. Curling the rim down gives it substance
   // even when the camera is at sand level.
   let last
-  for (let i = 0; i <= 10; i++) {
+  const stride = batch.mobile ? 3 : 1
+  for (let i = 0; i <= 10; i += i === 9 ? 1 : stride) {
     const row = []
     const t = Math.min(1, i / 9)
-    for (let j = 0; j <= 54; j++) {
+    for (let j = 0; j <= 54; j += stride) {
       const a = (j / 27 - 1) * 0.94
       const ridge = 0.5 - 0.5 * cos((j * TAU) / 6)
       const r = t * (0.356 + 0.018 * ridge - a * a * 0.054)
@@ -326,7 +356,7 @@ function shell(batch, variant) {
         batch.vertex(V(sin(a) * r, i === 10 ? -0.008 : h, cos(a) * r - 0.157), tint, 0.76 + 0.24 * ridge),
       )
     }
-    if (last) for (let j = 0; j < 54; j++) batch.quad(last[j], row[j], row[j + 1], last[j + 1])
+    if (last) for (let j = 0; j < row.length - 1; j++) batch.quad(last[j], row[j], row[j + 1], last[j + 1])
     last = row
   }
   batch.oval(V(0, 0.014, -0.031), 0.156, 0.05, 0.139, base)
@@ -348,7 +378,7 @@ function star(batch, variant) {
   const outline = []
   for (let i = 0; i < 5; i++) {
     const a = (TAU * i) / 5 - PI / 2
-    for (let j = -6; j < 6; j++) {
+    for (let j = -6; j < 6; j += batch.mobile ? 2 : 1) {
       const q = curve.getPoint(Math.abs(j / 6))
       const z = Math.sign(j) * q.z + 0.017 * (q.x / 0.34) ** 3
       outline.push(V(q.x * cos(a) - z * sin(a), 0, q.x * sin(a) + z * cos(a)))
@@ -405,7 +435,7 @@ function crab(batch, variant) {
     batch.oval(V(s * 0.091 - 0.008, 0.345, 0.134), 0.012, 0.011, 0.01, '#ffffff', null, 6, 4)
     batch.oval(V(s * 0.119, 0.177, 0.134), 0.032, 0.015, 0.013, '#ff9971')
     batch.stem(V(0, 0.161, 0.165), V(s * 0.039, 0.174, 0.164), 0.007, 0.007, dark, 5)
-    const claw = new Batch()
+    const claw = new Batch(batch.mobile)
     claw.stem(V(0, 0, 0), V(s * 0.137, 0.085, 0.043), 0.037, 0.036, dark)
     claw.oval(V(s * 0.153, 0.113, 0.062), 0.086, 0.085, 0.069, red)
     claw.oval(V(s * 0.192, 0.18, 0.06), 0.045, 0.079, 0.048, red, new THREE.Euler(0, 0, s * 0.18))
@@ -427,8 +457,8 @@ function umbrella(batch, variant) {
   batch.stem(V(0, -0.18, 0), V(0, 2.28, 0), 0.048, 0.045, '#c18a51', 12, '#ffda9d')
   batch.stem(V(0, 1.61, 0), V(0, 1.73, 0), 0.066, 0.072, '#df9b4b')
   const panels = 10,
-    rings = 7,
-    spans = 8
+    rings = batch.mobile ? 3 : 7,
+    spans = batch.mobile ? 4 : 8
   for (let i = 0; i < panels; i++) {
     const a = (TAU * i) / panels,
       c = i % 2 === 0 ? tint : '#fff3d9'
@@ -578,9 +608,11 @@ function reeds(batch, variant, rand) {
     const a = i * 2.4 + rand() * 0.4
     const reach = 0.11 + 0.36 * rand(),
       height = 0.47 + 0.31 * rand()
+    if (batch.mobile && i % 2) continue
     let last
-    for (let j = 0; j <= 6; j++) {
-      const t = j / 6
+    const steps = batch.mobile ? 2 : 6
+    for (let j = 0; j <= steps; j++) {
+      const t = j / steps
       const r = 0.08 + reach * t ** 2.35
       const y = -0.15 + height * t * 1.25 - reach * 0.84 * t ** 4
       const width = 0.034 * (1 - t ** 2.8)
@@ -592,7 +624,7 @@ function reeds(batch, variant, rand) {
       last = row
     }
   }
-  for (let j = 0; j < 4; j++) {
+  for (let j = 0; j < (batch.mobile ? 2 : 4); j++) {
     const a = (TAU * j) / 4 + 0.27 + variant * 0.8
     const reach = 0.128 + rand() * 0.139
     const height = 0.63 + rand() * 0.23
@@ -736,8 +768,8 @@ function chest(batch, open, rand) {
   }
 }
 
-function model(type, variant, length) {
-  const batch = new Batch()
+function model(type, variant, length, mobile) {
+  const batch = new Batch(mobile)
   const rand = random(8325 + variant * 6843)
   const parts = [{ batch }]
   switch (type) {
@@ -795,7 +827,54 @@ function model(type, variant, length) {
   return parts.map(({ batch, pivot, animate }) => ({ geometry: batch.geometry(), pivot, animate }))
 }
 
-export function createBeachKit() {
+// At the lowest tier keep one small silhouette per kind. Picking still uses
+// the original meshes, and returning to balanced restores every variant.
+function saverModel(type) {
+  const b = new Batch(true)
+  if (type === 'palm') {
+    const head = V(0.95, 4.14, 0)
+    b.stem(V(0, -0.04, 0), V(0.3, 2.1, 0), 0.27, 0.19, '#985830', 5, '#c77b40')
+    b.stem(V(0.3, 2.1, 0), head, 0.2, 0.15, '#ab6038', 5, '#e6ab64')
+    for (let i = 0; i < 11; i++) {
+      const a = (TAU * i) / 11
+      const tip = i % 2 ? '#70c73b' : '#239954'
+      const point = (d, w, h) =>
+        b.vertex(V(d * cos(a) - w * sin(a), h, d * sin(a) + w * cos(a)).add(head), tip)
+      b.quad(
+        point(0, 0, 0),
+        point(1.3, 0.52, 0.55),
+        point(2.44, 0, i % 2 ? -1.3 : -0.45),
+        point(1.3, -0.52, 0.55),
+      )
+    }
+  } else if (type === 'grass' || type === 'reeds') {
+    const tall = type === 'reeds'
+    for (let i = 0; i < 13; i++) {
+      const a = i * 2.4,
+        reach = 0.16 + i * 0.025
+      const side = (s) => b.vertex(V(s * cos(a), -0.05, s * sin(a)), '#287e57')
+      const tip = V(-reach * sin(a), (tall ? 1.05 : 0.76) - reach, reach * cos(a))
+      b.indices.push(side(0.12), side(-0.12), b.vertex(tip, '#b2df4d'))
+    }
+    if (!tall) flower(b, V(0, 0.48, 0), 0.13, '#fff8de')
+  } else if (type === 'shell') {
+    b.oval(V(0, 0.04, 0), 0.22, 0.085, 0.18, '#ffb58e')
+  } else if (type === 'rock') {
+    b.oval(V(0, 0.04, 0), 0.48, 0.31, 0.39, '#ab9990')
+  } else if (type === 'star') {
+    const center = b.vertex(V(0, 0.13, 0), '#ffb32c')
+    const rim = Array.from({ length: 10 }, (_, i) => {
+      const a = (TAU * i) / 10 - PI / 2,
+        r = i % 2 ? 0.14 : 0.34
+      return b.vertex(V(cos(a) * r, 0.024, sin(a) * r), '#ee5b20')
+    })
+    for (let i = 0; i < 10; i++) b.indices.push(center, rim[(i + 1) % 10], rim[i])
+  } else if (type === 'pebbles') pebbleCluster(b, 0, random(8325))
+  else flower(b, V(0, 0.03, 0), 0.18, '#fff8de')
+  return b.geometry()
+}
+
+export function createBeachKit(mobile = false) {
   const cache = new Map()
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -803,6 +882,59 @@ export function createBeachKit() {
     side: THREE.DoubleSide,
   })
   let time = 0
+
+  // The originals stay in the object tree for per-item picking and undo.
+  // Batch rigid props, plus the simplified palms and stars in battery saver.
+  // Leave objects with a separate underwater footing on their normal path.
+  const repeatable = new Set(['pebbles', 'rock', 'shell', 'grass', 'reeds', 'flower'])
+  const batches = new Map()
+  const simple = new Map()
+  const frustum = new THREE.Frustum()
+  const clip = new THREE.Matrix4()
+  function syncInstances(scene, objects, camera, saver = false) {
+    // Cull before batching so a single visible shell does not draw the
+    // entire island. Reflected scenes also need off-camera objects.
+    if (camera) {
+      clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+      frustum.setFromProjectionMatrix(clip)
+    }
+    for (const batch of batches.values()) batch.parts.length = 0
+    for (const group of objects.children) {
+      const type = group.name
+      if (group.children.length !== (type === 'palm' ? 2 : 1)) continue
+      if (type === 'palm' || type === 'star') {
+        group.visible = !saver
+        if (!saver) continue
+      } else if (!repeatable.has(type)) continue
+      else group.children[0].visible = false
+      const part = group.children[0]
+      if (camera && type !== 'palm' && !frustum.intersectsObject(part)) continue
+      if (saver && !simple.has(type)) simple.set(type, saverModel(type))
+      const geometry = saver ? simple.get(type) : part.geometry
+      if (!batches.has(geometry)) batches.set(geometry, { parts: [] })
+      batches.get(geometry).parts.push(part)
+    }
+    for (const [geometry, batch] of batches) {
+      const { parts } = batch
+      let mesh = batch.mesh
+      if (!mesh || mesh.instanceMatrix.count < parts.length) {
+        if (mesh) {
+          scene.remove(mesh)
+          mesh.dispose()
+        }
+        const capacity = 2 ** Math.ceil(Math.log2(parts.length))
+        mesh = batch.mesh = new THREE.InstancedMesh(geometry, material, capacity)
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+        mesh.receiveShadow = true
+        scene.add(mesh)
+      }
+      mesh.count = parts.length
+      mesh.visible = mesh.count > 0
+      for (let i = 0; i < parts.length; i++) mesh.setMatrixAt(i, parts[i].matrixWorld)
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.boundingSphere = null
+    }
+  }
 
   // Only live objects read the clock. Removed objects need no deregistration.
   class MovingPart extends THREE.Mesh {
@@ -819,7 +951,7 @@ export function createBeachKit() {
       const span = type === 'bridge' ? THREE.MathUtils.clamp(Number(length) || 4, 2, 10) : 1
       const bucket = Math.round(span)
       const key = type + v + '/' + bucket
-      if (!cache.has(key)) cache.set(key, model(type, v, bucket))
+      if (!cache.has(key)) cache.set(key, model(type, v, bucket, mobile))
       const group = new THREE.Group()
       group.name = type
       group.scale.setScalar(size)
@@ -834,10 +966,18 @@ export function createBeachKit() {
       }
       return group
     },
+    syncInstances,
     update(seconds) {
       time = seconds
     },
     dispose() {
+      for (const { mesh } of batches.values()) {
+        mesh.removeFromParent()
+        mesh.dispose()
+      }
+      batches.clear()
+      for (const geometry of simple.values()) geometry.dispose()
+      simple.clear()
       for (const parts of cache.values()) for (const { geometry } of parts) geometry.dispose()
       cache.clear()
       material.dispose()

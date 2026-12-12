@@ -4,7 +4,7 @@ const { sin, cos, min, max, PI } = Math
 const TAU = 2 * PI
 
 // Build each silhouette once. Instances share the same geometry across resets.
-function shape(draw) {
+function shape(draw, mobile = false) {
   const positions = [],
     colors = [],
     indices = []
@@ -21,7 +21,7 @@ function shape(draw) {
       indices.push(a[j], b[j], a[k], a[k], b[j], b[k])
     }
   }
-  draw(vertex, strip, indices)
+  draw(vertex, strip, indices, mobile)
   const geometry = new T.BufferGeometry()
   geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
   geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
@@ -30,7 +30,8 @@ function shape(draw) {
   return geometry
 }
 
-function branchingCoral(vertex, strip) {
+function branchingCoral(vertex, strip, indices, mobile) {
+  const sides = mobile ? 4 : 7
   function arm(x, y, z, dx, dy, dz, r) {
     let last
     for (const [t, w, color] of [
@@ -40,8 +41,8 @@ function branchingCoral(vertex, strip) {
       [0.975, 0.5, '#ffbc85'],
       [1, 0, '#ffddad'],
     ]) {
-      const ring = Array.from({ length: 7 }, (_, i) => {
-        const a = (TAU * i) / 7
+      const ring = Array.from({ length: sides }, (_, i) => {
+        const a = (TAU * i) / sides
         const u = t * (1.53 - 0.53 * t)
         return vertex(x + dx * u + r * w * cos(a), y + dy * t, z + dz * u + r * w * sin(a), color)
       })
@@ -59,11 +60,12 @@ function branchingCoral(vertex, strip) {
   arm(-0.01, 0.081, 0, -0.051, 0.245, -0.188, 0.043)
 }
 
-function ribbonGrass(vertex, strip) {
+function ribbonGrass(vertex, strip, indices, mobile) {
   for (let i = 0; i < 11; i++) {
     const a = i * 2.4
     let prev
     for (let j = 0; j <= 5; j++) {
+      if (mobile && (j === 1 || j === 3)) continue
       const t = j / 5,
         r = 0.023 + (i * 0.015 + 0.02) * t ** 1.56
       const w = 0.035 * (1 - t ** 3)
@@ -147,7 +149,7 @@ const routes = [
   ],
 ]
 
-export function createReef(scene, beach) {
+export function createReef(scene, beach, mobile = false) {
   const material = new T.MeshLambertMaterial({ vertexColors: true, side: T.DoubleSide })
   const stones = new T.MeshLambertMaterial()
   function instances(name, geometry, capacity, mat = material) {
@@ -161,9 +163,10 @@ export function createReef(scene, beach) {
     scene.add(m)
     return m
   }
-  const coral = instances('Sea fans', shape(branchingCoral), 18)
-  const grass = instances('Eelgrass', shape(ribbonGrass), 100)
-  const pebbles = instances('Submerged pebbles', new T.IcosahedronGeometry(1, 1), 330, stones)
+  const coral = instances('Sea fans', shape(branchingCoral, mobile), 18)
+  const grass = instances('Eelgrass', shape(ribbonGrass, mobile), 100)
+  const pebble = mobile ? new T.OctahedronGeometry(1) : new T.IcosahedronGeometry(1, 1)
+  const pebbles = instances('Submerged pebbles', pebble, 330, stones)
   const fish = instances('Shoals', shape(fishBody), 12)
   const tails = instances('Tail fins', shape(forkedTail), 12)
   const bed = [coral, grass, pebbles]
@@ -241,7 +244,7 @@ export function createReef(scene, beach) {
         cluster(beach.sourceX(z) + 0.43 * sin(z * 2.1), z, false, true)
       }
     }
-    const goal = delta ? 39 : 59
+    const goal = mobile ? 18 : delta ? 39 : 59
     for (let i = 0; i < 1800 && anchors.length < goal; i++) {
       const x = random() * 29 - 14.5,
         z = delta ? -9.35 + random() * 6.86 : random() * 29 - 14.5
@@ -265,8 +268,9 @@ export function createReef(scene, beach) {
     return out.set(x + u * cos(a) - v * sin(a), z + u * sin(a) + v * cos(a))
   }
 
-  function tick(time) {
-    if (time >= nextCheck || time < nextCheck - 0.25) {
+  function tick(time, saver = false) {
+    for (const m of bed) m.visible = !saver
+    if (!saver && (time >= nextCheck || time < nextCheck - 0.25)) {
       nextCheck = time + 0.24
       placeBed()
     }
