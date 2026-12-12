@@ -1,3 +1,5 @@
+import { downloadMovie } from './movie.js'
+import { maxFileSize } from './blueprint.js'
 import { startGame } from './main.js'
 
 if (import.meta.env.PROD && location.protocol !== 'file:' && 'serviceWorker' in navigator) {
@@ -20,9 +22,11 @@ const storage = {
     slots.set(key, value)
     try {
       localStorage.setItem(prefix + key, JSON.stringify(value))
+      return true
     } catch {
       if (!warned) warn('浏览器存储空间不足，进度暂时只保留在本页')
       warned = true
+      return false
     }
   },
 }
@@ -34,8 +38,36 @@ function warn(message) {
   setTimeout(() => note.classList.remove('show'), 4000)
 }
 
+const files = {
+  downloadMovie,
+  save(text) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = '潮汐小筑-蓝图-' + Date.now() + '.json'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 10000)
+  },
+  pick(accept, fail) {
+    const picker = document.createElement('input')
+    picker.type = 'file'
+    picker.accept = '.json,application/json'
+    picker.onchange = async () => {
+      const file = picker.files[0]
+      if (!file) return
+      try {
+        if (file.size > maxFileSize) throw new Error('file size')
+        accept(await file.text())
+      } catch {
+        fail()
+      }
+    }
+    picker.click()
+  },
+}
+
 try {
-  const { capturePhoto, toast } = startGame({ storage })
+  const { capturePhoto, toast } = startGame({ storage, files })
   document.getElementById('photo').addEventListener('click', () => {
     try {
       const shot = capturePhoto()

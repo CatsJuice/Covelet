@@ -83,6 +83,8 @@ export function createCoast(scene, beach, mobile = false) {
     clock: { value: 0 },
     sea: { value: 0 },
     sunset: { value: 0 },
+    night: { value: 0 },
+    glow: { value: 0 },
   }
 
   function grainMaterial(ground) {
@@ -119,9 +121,11 @@ export function createCoast(scene, beach, mobile = false) {
             vec4 f = texture2D(field,fieldUv(wPos.xz));
             float darkness = texture2D(contact,wPos.xz/${SPAN}.+.5).r;
             float lip = wPos.y-sea-.07*(noise2d(pt*1.25)-.5);
-            float damp = min(1.,max(f.g*.85, (1.-smoothstep(.02,.225,lip))*.75));
+            // Newly exposed sand stays dark while patches of dry grains
+            // spread. A dry pit below sea level need not look saturated.
+            float damp = smoothstep(.015,.96,f.g+.11*(noise2d(pt*3.1)-.5));
             float stripe = .5+.5*cos(lip*46. + .5*noise2d(pt*3.));
-            diffuseColor.rgb*=mix(vec3(1.),vec3(.75,.65,.53)+.049*stripe,damp);
+            diffuseColor.rgb*=mix(vec3(1.),vec3(.69,.57,.45)+.049*stripe,damp);
             diffuseColor.rgb*=mix(vec3(.33,.205,.14), vec3(1.),darkness);
             float ripple = sin(pt.y*24.+pt.x*5.+noise2d(pt*.96)*4.);
             diffuseColor.rgb *= 1.+ .039*ripple*noise2d(pt*.63);

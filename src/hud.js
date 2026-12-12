@@ -1,3 +1,5 @@
+import { playbackFps } from './timelapse.js'
+import { catalog, category } from './catalog.js'
 import { art, icon } from './icons.js'
 import { beaches } from './terrain.js'
 
@@ -38,7 +40,9 @@ export function normalizeUiScale(value) {
 // A Duo-style status column occupies only the upper corner. Keep both
 // insets on short/wide phones and on displays with ordinary side cutouts.
 export function hasStatusColumn(width, height, left, right) {
-  return height >= 420 && width / height <= 5 / 3 && Math.min(left, right) === 0 && Math.max(left, right) >= 64
+  return (
+    height >= 420 && width / height <= 5 / 3 && Math.min(left, right) === 0 && Math.max(left, right) >= 64
+  )
 }
 
 const el = (id) => document.getElementById(id)
@@ -66,6 +70,14 @@ export function createHUD(state, actions) {
       ${round('photo', '保存无界面照片')}
       ${round('sound', '关闭声音')}
       ${round('settings', '设置')}
+      <div id="timebar" class="paper">
+        <button id="pause" aria-label="暂停时间"></button>
+        <button id="speed" data-tip="切换模拟速度" aria-label="切换模拟速度"></button>
+        <i></i>
+        <button id="weather" data-tip="天气与昼夜" aria-label="天气与昼夜"></button>
+        <button id="overhead" data-tip="俯视或返回 · V" aria-label="俯视或返回">${icon('overhead')}</button>
+        <button id="studio" data-tip="镜头、流向与延时摄影" aria-label="镜头、流向与延时摄影">${icon('studio')}</button>
+      </div>
     </div>
     <div id="lower">
       <div class="row left bottom">
@@ -86,6 +98,7 @@ export function createHUD(state, actions) {
           .join('')}</nav>
       </div>
     </div>
+    <div id="marquee" hidden></div>
     <div id="toast" role="status"></div><div id="hint" role="tooltip"></div>
     <dialog aria-labelledby="heading" id="modal"></dialog>
     <div id="flash"></div>`
@@ -170,7 +183,9 @@ export function createHUD(state, actions) {
     el('travel').setAttribute('aria-pressed', !!state.moving)
     const chip = (tag, i, title, chosen) =>
       `<button data-${tag}="${i}" class="chip" aria-pressed="${chosen}">${title}</button>`
+    const special = !state.moving && state.special
     const size =
+      special ||
       (tool === 'water' && state.water === 'pour') ||
       brushTools.has(tool) ||
       ['tower', 'wall', 'gate'].includes(tool)
@@ -180,6 +195,7 @@ export function createHUD(state, actions) {
         ['smooth', '抹平'],
         ['rake', '耙纹'],
         ['press', '压实'],
+        ['fortify', '湿沙加固'],
       ]
         .map(([key, label]) => chip('grade', key, label, state.grade === key))
         .join('')
@@ -190,6 +206,7 @@ export function createHUD(state, actions) {
           ['bridge', '架桥'],
           ['sluice', '水闸'],
           ['pour', '倒水'],
+          ['leaves', '撒叶'],
         ]
           .map(([key, label]) => chip('river', key, label, state.water === key))
           .join('') +
@@ -205,9 +222,25 @@ export function createHUD(state, actions) {
       html = (state.found === 5 ? [...ornaments, ['star', '海星']] : ornaments)
         .map(([key, label]) => chip('deco', key, label, state.decor === key))
         .join('')
-    if (size) {
+    const groupButton = '<button class="chip" data-action="group">框选</button>'
+    if (category[tool]) {
+      const more = `<button class="chip more" data-action="catalog">${icon('plus')}${category[tool]}</button>`
+      if (special)
+        html = `<button class="chip" data-action="basic">返回</button><button class="chip" aria-pressed="true" data-action="catalog">${special[1]}</button>`
+      else html = more + '<i></i>' + html
+    }
+    if (tool === 'tower' || tool === 'travel') html += groupButton
+    if (tool === 'group') {
+      html = state.count
+        ? `<b>已选 ${state.count} 件</b><button class="chip" data-action="copy" aria-pressed="${!!state.pasting}">复制</button>
+          <button class="chip" data-action="rotate">${icon('rotate')}旋转</button>
+          <button class="chip" data-action="group">重选</button>`
+        : '<b>拖出选框</b>'
+      html += '<button class="chip" data-action="done">完成</button>'
+    }
+    if (size && !(tool === 'smooth' && state.grade === 'fortify')) {
       if (html) html += '<i></i>'
-      const k = brushTools.has(tool) || tool === 'water' ? state.radius : state.scale
+      const k = brushTools.has(tool) || (tool === 'water' && !special) ? state.radius : state.scale
       html += ['小', '中', '大']
         .map(
           (label, i) =>
@@ -216,19 +249,46 @@ export function createHUD(state, actions) {
         .join('')
     }
     if (
+      special ||
       ['wall', 'tower', 'gate', 'decor'].includes(tool) ||
       (tool === 'water' && ['bridge', 'sluice'].includes(state.water))
     )
       html += `<i></i><button class="rotate" aria-label="旋转" data-action="rotate" data-tip="旋转  R">${icon('rotate')}</button>`
+    el('options').classList.toggle('water-tools', tool === 'water' && !special && state.water !== 'pour')
     el('options').innerHTML = html ? `<div class="choices paper">${html}</div>` : ''
-    dock.querySelectorAll('.tool').forEach((btn) => btn.setAttribute('aria-pressed', btn.dataset.tool === tool))
+    dock
+      .querySelectorAll('.tool')
+      .forEach((btn) => btn.setAttribute('aria-pressed', btn.dataset.tool === tool))
     requestAnimationFrame(() => {
       el('options')
         .querySelector('.chip[aria-pressed=true]')
         ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     })
   }
+  function clockControls() {
+    const { speed, frozen, weather, time } = state
+    const pause = el('pause')
+    pause.innerHTML = icon(frozen ? 'play' : 'pause')
+    pause.dataset.tip = frozen ? '继续时间 · P' : '暂停时间 · P'
+    pause.setAttribute('aria-label', pause.dataset.tip)
+    pause.setAttribute('aria-pressed', !!frozen)
+    el('speed').textContent = speed + '×'
+    const sky =
+      weather === 'wind'
+        ? 'wind'
+        : weather !== 'sun'
+          ? 'cloud'
+          : time === 'day'
+            ? 'sun'
+            : time === 'dusk'
+              ? 'sunset'
+              : 'moon'
+    el('weather').innerHTML = icon(sky)
+    el('studio').classList.toggle('recording', actions.movie.recording)
+    el('overhead').setAttribute('aria-pressed', state.camera === 'top')
+  }
   function update() {
+    clockControls()
     const { audio, found, coast, undo, redo } = state
     el('place').textContent = beaches[coast]
     el('undo').disabled = !undo.length
@@ -241,15 +301,102 @@ export function createHUD(state, actions) {
     sound.setAttribute('aria-label', sound.dataset.tip)
     sound.innerHTML = icon(audio ? 'sound' : 'mute')
   }
+  let replayTimer
+  modal.addEventListener('close', () => clearInterval(replayTimer))
   function show(which) {
+    clearInterval(replayTimer)
+    modal.dataset.panel = which
     hideHint()
     const { coast, found } = state
     const notice = actions.storageNotice?.()
     const segmented = (title, key, choices) =>
       `<div class="tuning"><span>${title}</span><div>${choices.map(([value, label]) => `<button data-tune="${key}" data-value="${value}" aria-pressed="${state[key] === value}">${label}</button>`).join('')}</div></div>`
 
+    const climate =
+      segmented('天气', 'weather', [
+        ['sun', '晴天'],
+        ['rain', '小雨'],
+        ['storm', '暴雨'],
+        ['wind', '大风'],
+      ]) +
+      segmented('时段', 'time', [
+        ['day', '晴午'],
+        ['dusk', '晚霞'],
+        ['night', '月夜'],
+        ['glow', '荧光海'],
+      ])
+    const toggle = (key, title) =>
+      `<button class="setting" role="switch" data-option="${key}" aria-checked="${state[key]}">${title}<span></span></button>`
     let html
-    if (which === 'where') {
+    if (which === 'catalog') {
+      const key = state.tool
+      html = section(
+        category[key],
+        `<div class="catalog">${catalog[key]
+          .map(
+            (item, i) =>
+              `<button data-special="${i}" aria-pressed="${state.special === item}"><b>${item[1]}</b><small>${item[2]}</small></button>`,
+          )
+          .join('')}</div>`,
+      )
+    } else if (which === 'weather') {
+      html = section(
+        '天气与昼夜',
+        climate +
+          `<p>暴雨会让上游涨水，低洼处也会积水。切到荧光海，轻触水面或放一艘小船试试。</p>
+        ${toggle('arrows', '显示水流方向')}
+        <button class="soft" data-action="settings">海浪、潮汐与冲刷</button>`,
+      )
+    } else if (which === 'studio') {
+      const movie = actions.movie
+      html = section(
+        '观察海滩',
+        `<div class="themes">
+        ${[
+          ['normal', '建造视角'],
+          ['shore', '贴水漫游'],
+          ['top', '俯视'],
+          ['origin', '复位'],
+        ]
+          .map(([k, v]) => `<button data-camera="${k}" aria-pressed="${state.camera === k}">${v}</button>`)
+          .join('')}</div>
+        ${toggle('arrows', '显示水流方向')}
+        <p>贴水时拖动漫游，滚轮或双指捏合调整高度。右键拖动转向，触屏可双指旋转或上下滑动调整俯仰。</p>
+        <button class="soft" data-action="record">${movie.recording ? '停止录制 · ' + movie.frames.length + ' 帧' : movie.frames.length ? '重新录制延时摄影' : '开始延时摄影'}</button>
+        ${movie.frames.length && !movie.recording ? '<button class="soft" data-action="replay">回看延时摄影</button>' : ''}
+        <button class="soft" data-action="archives">存档与蓝图</button>`,
+      )
+    } else if (which === 'replay') {
+      html = section(
+        '延时摄影',
+        `<img id="replay" alt="海滩建造过程">
+        <p>已录制 ${actions.movie.frames.length} 帧。重新录制或离开本页会清空回放。</p>
+        ${actions.files ? '<button class="soft" data-action="downloadMovie">导出延时摄影</button>' : ''}
+        <button class="soft" data-action="studio">返回镜头设置</button>`,
+      )
+    } else if (which === 'archives') {
+      html = section(
+        '存档与蓝图',
+        `<p>${notice || '每片海滩自动保存。还可以在这里单独留存三个版本，读取后可以撤销。'}</p>
+        ${actions
+          .slots()
+          .map(
+            (slot, i) => `<div class="slot">
+          <span>${i + 1} · ${slot ? beaches[slot.map.coast] : '空存档'}<small>${slot ? new Date(slot.saved).toLocaleString() : ''}</small></span>
+          <button data-save="${i}">${slot ? '覆盖' : '存入'}</button><button data-read="${i}" ${slot ? '' : 'disabled'}>读取</button></div>`,
+          )
+          .join('')}
+        <div class="themes"><button data-action="exportMap">导出蓝图</button><button data-action="importMap">导入蓝图</button></div>
+        <p id="archiveNote" role="status"></p>`,
+      )
+    } else if (which === 'code') {
+      html = section(
+        '蓝图文本',
+        `<p>长按选取并复制蓝图，或者粘贴收到的完整蓝图再导入。</p>
+        <textarea rows="5" id="blueprint" aria-label="蓝图文本"></textarea><button class="soft" data-action="applyCode">导入此蓝图</button>
+        <p id="archiveNote" role="status"></p>`,
+      )
+    } else if (which === 'where') {
       html = section(
         '选择海滩',
         `<p>${notice || '每片海滩会在这台设备上独立保存。'}</p>
@@ -259,6 +406,7 @@ export function createHUD(state, actions) {
           <span class="map map${i}"></span><b>${label}</b>${i === coast ? icon('check') : ''}</button>`,
           )
           .join('')}</div>
+        <button class="soft" data-action="archives">存档与蓝图</button>
         ${coast === 0 || coast === 3 ? '<button class="soft" data-action="sample">恢复示例场景</button>' : ''}
         <button class="soft warn" data-action="empty">从空沙滩开始</button>`,
       )
@@ -292,7 +440,9 @@ export function createHUD(state, actions) {
           ]
       html = section(
         '操作指南',
-        `<p>选「玩水」放船、倒水，或从一岸拖到另一岸搭桥、建闸。直接点水闸就能开关，点船可以停泊和起航。</p>
+        `<p>选「玩水」放船、倒水，或从一岸拖到另一岸搭桥、建闸。点水闸开关，上下拖动手轮调节开度。点船可以停泊和起航。</p>
+          <p>「水利」里有水车和水泵。「塔楼」可在楼顶继续叠建，地基被冲空会坍塌，用「整地」里的湿沙加固。点「框选」拖出范围，旋转或复制整组建筑。</p>
+          <p>点天气图标切换暴雨或荧光海。点摄像机切换贴水视角、显示流向或录制延时摄影。点海滩名称保存或分享蓝图。</p>
           <dl>${rows.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>
           <p>远处的沙地和海底也能开挖。水中建造会自动加基座，搁浅的船遇水就能起航。点左上角可换海滩。${notice || '进度自动保存。'}</p>`,
       )
@@ -316,9 +466,7 @@ export function createHUD(state, actions) {
           [1, '均衡'],
           [2, '高清'],
         ])}
-        <div class="themes">
-        <button data-dusk="0" aria-pressed="${!state.dusk}">${icon('sun')} 晴午</button>
-        <button data-dusk="1" aria-pressed="${state.dusk}">${icon('sunset')} 晚霞</button></div>
+        ${climate}
         ${
           coast === 3
             ? segmented('上游来水', 'source', [
@@ -364,6 +512,15 @@ export function createHUD(state, actions) {
     }
     modal.classList.toggle('settings', which === 'settings')
     modal.innerHTML = html
+    if (which === 'replay') {
+      const frames = actions.movie.frames
+      let i = 0
+      const play = () => {
+        el('replay').src = frames[i++ % frames.length]
+      }
+      play()
+      replayTimer = setInterval(play, 1000 / playbackFps)
+    }
     if (which === 'atlas') actions.chart(el('chart'))
     if (!modal.open) modal.showModal()
     actions.leave()
@@ -385,18 +542,56 @@ export function createHUD(state, actions) {
       act = d.action || button.id
     if (act === 'photo') return // Each host binds the photo button directly.
     actions.click()
-    if (['where', 'atlas', 'help', 'stars', 'settings', 'empty', 'sample'].includes(act)) show(act)
+    if (d.special != null) {
+      modal.close()
+      state.special = catalog[state.tool][+d.special]
+      state.angle = 0
+      options()
+      toast(state.special[2], 2400)
+    } else if (act === 'basic') {
+      state.special = null
+      options()
+    } else if (d.camera) {
+      modal.close()
+      actions.camera(d.camera)
+    } else if (d.save != null) {
+      if (actions.slots()[+d.save] && !button.dataset.confirm) {
+        button.dataset.confirm = 'yes'
+        button.textContent = '确认覆盖'
+        return
+      }
+      const message = actions.store(+d.save)
+      show('archives')
+      el('archiveNote').textContent = message
+    } else if (d.read != null) actions.restore(actions.slots()[+d.read])
+    else if (
+      [
+        'weather',
+        'studio',
+        'catalog',
+        'archives',
+        'replay',
+        'where',
+        'atlas',
+        'help',
+        'stars',
+        'settings',
+        'empty',
+        'sample',
+      ].includes(act)
+    )
+      show(act)
     else if (act === 'origin') {
       modal.close()
       actions.home()
     } else if (act === 'close') modal.close()
     else if (act === 'sound') actions.option('audio')
     else if (d.tune) {
-      actions.tune(d.tune, +d.value)
-      show('settings')
-    } else if (d.option || d.dusk != null) {
-      actions.option(d.option || 'dusk', d.dusk === '1')
-      show('settings')
+      actions.tune(d.tune, ['time', 'weather'].includes(d.tune) ? d.value : +d.value)
+      show(modal.dataset.panel)
+    } else if (d.option) {
+      actions.option(d.option)
+      show(modal.dataset.panel)
     } else if (d.coast != null || d.reset) {
       modal.close()
       if (d.reset) actions.reset(d.reset === 'sample')
@@ -411,7 +606,9 @@ export function createHUD(state, actions) {
         pour: '按住倒水，也能往坑里蓄水',
         boat: '点水面放船，点船停泊或起航',
         bridge: '从一岸拖到另一岸架桥',
-        sluice: '横跨河道拖动建闸，点闸门开关',
+        sluice: '拖动建闸，点按开关，上下拖动手轮调节开度',
+        leaves: '点水面撒一把树叶，看看会漂去哪里',
+        fortify: '点击沙堡，用湿沙压实地基',
         press: '压实沙面，减慢水流冲刷',
         rake: '顺着拖动方向耙出沙纹',
         smooth: '以落笔处的高度抹平沙面',
@@ -419,7 +616,8 @@ export function createHUD(state, actions) {
       toast(tip[d.grade || d.river])
     } else if (d.size != null || d.style != null || d.deco) {
       if (d.size != null)
-        state[brushTools.has(state.tool) || state.tool === 'water' ? 'radius' : 'scale'] = +d.size
+        state[brushTools.has(state.tool) || (state.tool === 'water' && !state.special) ? 'radius' : 'scale'] =
+          +d.size
       if (d.style != null) state.tower = +d.style
       if (d.deco) state.decor = d.deco
       options()
@@ -431,5 +629,16 @@ export function createHUD(state, actions) {
   function setTide(label) {
     if (el('tide').textContent !== label) el('tide').textContent = label
   }
-  return { options, update, flash, toast, setTide, show, modal }
+  function marquee(a, b) {
+    const box = el('marquee')
+    box.hidden = !a
+    if (!a) return
+    Object.assign(box.style, {
+      left: Math.min(a.x, b.x) + 'px',
+      top: Math.min(a.y, b.y) + 'px',
+      width: Math.abs(a.x - b.x) + 'px',
+      height: Math.abs(a.y - b.y) + 'px',
+    })
+  }
+  return { options, marquee, clockControls, update, flash, toast, setTide, show, modal }
 }

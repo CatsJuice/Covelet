@@ -1,4 +1,4 @@
-import { N, DRY, AXIS, MAX_HEIGHT } from './grid.js'
+import { N, DRY, AXIS, MIN_HEIGHT, MAX_HEIGHT } from './grid.js'
 
 // The original map is aligned exactly with the centre of the new one.
 // Only indices change, so no resampling of the player's edits is needed.
@@ -50,16 +50,16 @@ export function restorePairs(values, pairs, size, scale) {
 
 // Save depths in millimetres. The 609 grid uses one byte for small changes,
 // two for ordinary depths, and short or long repeats for flat sea and dry land.
-export function encodeDepth(depth) {
-  const bytes = new Uint8Array(depth.length * 3)
+function encodeGrid(length, sample) {
+  const bytes = new Uint8Array(length * 3)
   let offset = 0,
     previous = 0
-  for (let i = 0; i < depth.length; ) {
-    const mm = Math.round(depth[i] * 1000)
+  for (let i = 0; i < length; ) {
+    const mm = sample(i)
     if (mm === previous) {
-      const limit = Math.min(i + 65535, depth.length)
+      const limit = Math.min(i + 65535, length)
       let end = i + 1
-      while (end < limit && Math.round(depth[end] * 1000) === mm) end++
+      while (end < limit && sample(end) === mm) end++
       const count = end - i
       if (count <= 62) bytes[offset++] = 192 + count
       else {
@@ -92,7 +92,11 @@ export function encodeDepth(depth) {
   return btoa(raw)
 }
 
-export function restoreDepth({ h, water, wet }, liquid, size) {
+export function encodeDepth(depth) {
+  return encodeGrid(depth.length, i => Math.round(depth[i] * 1000))
+}
+
+function restoreGrid(liquid, size, write) {
   const raw = atob(liquid)
   const word = (offset) => raw.charCodeAt(offset) + 256 * raw.charCodeAt(offset + 1)
   const cells = size * size
@@ -123,12 +127,41 @@ export function restoreDepth({ h, water, wet }, liquid, size) {
       }
     }
     if (!Number.isFinite(mm) || mm < 0 || !(count > 0) || i + count > cells)
-      throw new Error('Invalid water depth')
+      throw new Error('Invalid grid value')
     for (let n = 0; n < count; n++, i++) {
       const k = size === N ? i : cell(i, size)
-      water[k] = mm ? h[k] + mm / 1000 : DRY
-      wet[k] = mm ? 1 : 0
+      write(k, mm)
     }
   }
-  if (i !== cells) throw new Error('Incomplete water depth')
+  if (i !== cells) throw new Error('Incomplete grid')
+}
+
+export function restoreDepth({ h, water, wet }, liquid, size) {
+  restoreGrid(liquid, size, (k, mm) => {
+    water[k] = mm ? h[k] + mm / 1000 : DRY
+    wet[k] = mm ? 1 : 0
+  })
+}
+
+// Storms can change tens of thousands of cells. Reuse the depth codec
+// instead of storing a long list of coordinates and values for each layer.
+// Zero in the relief layer means that the original unrounded bed survives.
+export function encodeRelief(h, base) {
+  return encodeGrid(h.length, i =>
+    Math.abs(h[i] - base[i]) <= 0.0005 ? 0 : 1 + Math.round((h[i] - MIN_HEIGHT) * 1000))
+}
+
+export function encodeSilt(sediment) {
+  return encodeGrid(sediment.length, i => Math.min(65535, Math.round(sediment[i] * 10000)))
+}
+
+export function restoreTerrainLayers({ h, sediment }, { relief, silt }) {
+  if (relief != null) restoreGrid(relief, N, (k, value) => {
+    if (value > 1 + (MAX_HEIGHT - MIN_HEIGHT) * 1000) throw new Error('Invalid bed height')
+    if (value) h[k] = MIN_HEIGHT + (value - 1) / 1000
+  })
+  if (silt != null) restoreGrid(silt, N, (k, value) => {
+    if (value > 65535) throw new Error('Invalid sediment depth')
+    sediment[k] = value / 10000
+  })
 }

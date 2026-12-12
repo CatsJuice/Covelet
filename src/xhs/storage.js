@@ -7,12 +7,13 @@ const savingMessage = '正在保存进度，请稍后再退出。'
 // units fit as UTF-8. Ordinary beach saves fit in a single unwrapped value.
 const chunkSize = 300000
 const prefix = 'covelet.1.'
-const keys = ['prefs', 'beach0', 'beach1', 'beach2', 'beach3', 'view0', 'view1', 'view2', 'view3']
+const keys = ['prefs', 'beach0', 'beach1', 'beach2', 'beach3', 'view0', 'view1', 'view2', 'view3', 'slot0', 'slot1', 'slot2']
 const partKey = (key, bank, i) => key + '.' + bank + '.' + i
 
 function valid(key, value) {
   if (key.startsWith('view') && value === null) return true // Home camera
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  if (key.startsWith('slot')) return value.format === 'Covelet/1' && Array.isArray(value.map?.items)
   if (key.startsWith('beach'))
     return value.coast === Number(key[5]) && Array.isArray(value.items) && Array.isArray(value.edits)
   if (key.startsWith('view'))

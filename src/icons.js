@@ -1,6 +1,14 @@
 // Small icons share the same pen width. The larger tool illustrations are
 // individual shapes, drawn at a nominal 64px, with a light source at top left.
 const paths = {
+  pause: '<path d="M8 5v14M16 5v14" stroke-width="4"/>',
+  play: '<path d="M6 4v16l13-8z" fill="currentColor"/>',
+  moon: '<path d="M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12ZM17 4v5m-2.5-2.5h5"/>',
+  cloud: '<path d="M7 16a5 5 0 0 1-.4-10 6 6 0 0 1 11 2A4 4 0 1 1 17 16H7Zm1 3-1 2m6-2-1 2m6-2-1 2"/>',
+  wind: '<path d="M3 8h10a3 3 0 1 0-3-3M2 12h17a2.5 2.5 0 1 0-2.5-2.5M4 16h10a3 3 0 1 1-3 3"/>',
+  studio: '<rect x="2" y="5" width="13" height="14" rx="3"/><path d="m15 10 7-4v12l-7-4"/>',
+  overhead: '<path d="M4 8V4h4m8 0h4v4m0 8v4h-4M8 20H4v-4"/><path d="m12 8 4 4-4 4-4-4z"/>',
+  box: '<rect x="3" y="3" width="18" height="18" rx="3" stroke-dasharray="4 4"/><path d="M9 12h6m-3-3v6"/>',
   travel:
     '<path d="M12 2v20M2 12h20M8.8 5.3 12 2l3.2 3.3M8.8 18.7 12 22l3.2-3.3M5.3 8.8 2 12l3.3 3.2m13.4-6.4L22 12l-3.3 3.2"/>',
   atlas: '<path d="M2.5 5 9 2.8l6 2.2 6.5-2.2v16.1L15 21.2 9 19l-6.5 2.2ZM9 3v16m6-14v16"/>',

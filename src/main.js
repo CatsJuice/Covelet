@@ -1,6 +1,10 @@
 import './style.css'
 import { drawChart, chartPoint } from './chart.js'
-import { brushRadius } from './grid.js'
+import { createTimelapse } from './timelapse.js'
+import { spanTypes } from './workshop.js'
+import { footing, onRoof, transformGroup, pivot } from './construction.js'
+import { blueprint, readBlueprint, times, weatherTypes } from './blueprint.js'
+import { brushRadius, HALF } from './grid.js'
 import { createScene } from './scene.js'
 import { createSound } from './sound.js'
 import { createHUD, tools, brushTools, normalizeUiScale } from './hud.js'
@@ -9,7 +13,7 @@ import { FrameClock, initialProfile, profiles } from './performance.js'
 
 // Both clients share the simulation and input lifecycle. The host must finish
 // loading saved data before island() performs its first automatic save.
-export function startGame({ storage, xhs = false, shouldReduce, status, fail }) {
+export function startGame({ storage, files, xhs = false, shouldReduce, status, fail }) {
   const canvas = document.getElementById('game')
   const { read, write } = storage
   let frameId = null
@@ -37,11 +41,16 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     decor: 'shell',
     tower: 0,
     angle: 0,
-    dusk: false,
+    speed: 1,
+    frozen: false,
+    camera: 'normal',
+    arrows: false,
     tide: true,
     erode: true,
     audio: true,
     ...prefs,
+    time: times.includes(prefs.time) ? prefs.time : prefs.dusk ? 'dusk' : 'day',
+    weather: weatherTypes.includes(prefs.weather) ? prefs.weather : 'sun',
     uiScale: normalizeUiScale(prefs.uiScale),
     profile: initialProfile(
       prefs.profile,
@@ -50,7 +59,91 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
   }
   let preferredProfile = state.profile
   const game = createScene(canvas, profiles[state.profile], requestFrame, xhs)
+  const movie = createTimelapse(canvas, xhs)
+  const mapData = () => blueprint(game.snapshot(), state)
+  let selection = []
+  game.settings.onCollapse = () => {
+    if (selection.some((o) => !o.parent)) {
+      selection = []
+      state.count = 0
+      state.pasting = false
+      game.outline(selection)
+      ui.options()
+    }
+    if (!drag) save()
+    sound.play('erase')
+    ui.toast('地基被掏空了，可以用湿沙提前加固')
+  }
   const ui = createHUD(state, {
+    movie,
+    files,
+    slots: () =>
+      [0, 1, 2].map((i) => {
+        const slot = read('slot' + i)
+        return slot && Number.isInteger(slot.map?.coast) && beaches[slot.map.coast] ? slot : null
+      }),
+    store(i) {
+      const success = write('slot' + i, mapData())
+      if (success === false) return '存储空间不足，本次存档只保留在当前页面'
+      return storage.notice?.() || '已存入第 ' + (i + 1) + ' 个位置'
+    },
+    restore,
+    exportMap() {
+      const text = JSON.stringify(mapData())
+      if (files) files.save(text)
+      else {
+        ui.show('code')
+        const field = document.getElementById('blueprint')
+        field.value = text
+        field.select()
+      }
+    },
+    importMap() {
+      if (files) files.pick(restore, invalidMap)
+      else ui.show('code')
+    },
+    applyCode: () => restore(document.getElementById('blueprint').value),
+    record() {
+      if (movie.recording) {
+        movie.stop()
+        if (movie.frames.length) ui.show('replay')
+        else ui.modal.close()
+      } else {
+        ui.modal.close()
+        movie.start()
+        ui.toast('延时摄影开始了，点红色摄像机结束录制')
+      }
+      ui.clockControls()
+    },
+    async downloadMovie() {
+      const button = ui.modal.querySelector('[data-action="downloadMovie"]')
+      button.disabled = true
+      button.textContent = '正在生成…'
+      try {
+        const ext = await files.downloadMovie(movie.frames)
+        button.textContent = '已生成 ' + ext.toUpperCase() + ' · 再次导出'
+      } catch {
+        button.textContent = '导出失败，点击重试'
+      }
+      button.disabled = false
+    },
+    pause,
+    speed() {
+      state.speed = { 1: 2, 2: 5, 5: 10, 10: 1 }[state.speed]
+      state.frozen = false
+      updateSpeed()
+    },
+    camera,
+    overhead: () => camera(state.camera === 'top' ? 'normal' : 'top'),
+    group: () => select('group'),
+    done: () => select('tower'),
+    copy() {
+      state.pasting = !state.pasting
+      game.outline(selection)
+      state.angle = 0
+      ui.options()
+      ui.toast(state.pasting ? '点一下沙滩放置副本，按 R 旋转' : '已取消复制')
+    },
     storageNotice: storage.notice,
     click: () => sound.play('click'),
     leave: () => {
@@ -59,16 +152,15 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     },
     undo: () => historyStep('undo'),
     redo: () => historyStep('redo'),
-    home: () => {
-      game.resetView()
-      game.hidePreview()
-    },
+    home: () => camera('origin'),
     travel,
     chart: (chart) => {
       drawChart(chart, game)
       chart.addEventListener('click', (e) => {
         const p = chartPoint(chart, e)
         game.focus(p.x, p.z, undefined, true)
+        state.camera = 'normal'
+        ui.clockControls()
         ui.modal.close()
         game.hidePreview()
       })
@@ -96,16 +188,79 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       else applyPrefs()
     },
   })
+  function invalidMap() {
+    const note = document.getElementById('archiveNote')
+    if (note) note.textContent = '未能读取，请确认是完整的潮汐小筑蓝图'
+  }
+  function restore(input) {
+    let data
+    try {
+      data = readBlueprint(input)
+    } catch {
+      invalidMap()
+      return
+    }
+    ui.modal.close()
+    if (state.coast !== data.map.coast) island(data.map.coast)
+    const before = game.snapshot()
+    before.climate = { time: state.time, weather: state.weather }
+    try {
+      game.load(data.map)
+      state.time = data.time
+      state.weather = data.weather
+      applyPrefs()
+      select('sand')
+      camera('origin')
+      remember(before)
+      ui.toast('已载入' + beaches[state.coast] + '，可撤销')
+    } catch {
+      game.load(before)
+      ui.toast('蓝图未能载入，已还原海滩')
+    }
+  }
+  function updateSpeed() {
+    game.settings.speed = state.frozen ? 0 : state.speed
+    ui.clockControls()
+    ui.toast(state.frozen ? '时间暂停，仍可建造' : '模拟速度 ' + state.speed + '×', 1000)
+  }
+  function pause() {
+    state.frozen = !state.frozen
+    updateSpeed()
+  }
+  function camera(mode) {
+    if (mode === 'origin') game.resetView()
+    else game.cameraMode(mode)
+    if (state.camera === 'shore' || mode === 'shore') {
+      state.moving = mode === 'shore'
+      cursor()
+      ui.options()
+    }
+    state.camera = mode === 'origin' ? 'normal' : mode
+    ui.clockControls()
+    game.hidePreview()
+    if (mode === 'shore') ui.toast('拖动漫游，缩放调整高度，双指或右键转向')
+  }
   function savePrefs() {
-    const { coast, audio, tide, erode, dusk, source, swell, sandTone, uiScale } = state
+    const { coast, audio, tide, erode, time, weather, source, swell, sandTone, uiScale } = state
     write('prefs', {
-      coast, audio, tide, erode, dusk, source, swell, sandTone, uiScale,
-      profile: preferredProfile, mapRevision: 2,
+      coast,
+      audio,
+      tide,
+      erode,
+      time,
+      weather,
+      source,
+      swell,
+      sandTone,
+      uiScale,
+      profile: preferredProfile,
+      mapRevision: 2,
     })
   }
   function applyPrefs() {
-    const { tide, erode, dusk, source, swell, sandTone } = state
-    game.sunlight(dusk)
+    const { tide, erode, time, weather, source, swell, sandTone } = state
+    Object.assign(game.settings, { time, weather, arrows: state.arrows })
+    game.sunlight()
     game.settings.tide = tide
     game.settings.erode = erode
     game.settings.source = source
@@ -114,8 +269,8 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     savePrefs()
     ui.update()
   }
-  function option(key, value) {
-    state[key] = key === 'dusk' ? value : !state[key]
+  function option(key) {
+    state[key] = !state[key]
     if (key === 'audio') sound.setEnabled(state.audio)
     applyPrefs()
   }
@@ -144,8 +299,16 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
   }
   function historyStep(key) {
     if (!state[key].length || drag) return
-    state[key === 'undo' ? 'redo' : 'undo'].push(game.snapshot())
-    game.load(state[key].pop())
+    const next = state[key].pop()
+    const current = game.snapshot()
+    if (next.climate) {
+      current.climate = { time: state.time, weather: state.weather }
+      Object.assign(state, next.climate)
+      applyPrefs()
+    }
+    state[key === 'undo' ? 'redo' : 'undo'].push(current)
+    if (state.tool === 'group') select('group')
+    game.load(next)
     game.hidePreview()
     sound.play('undo')
     sync()
@@ -153,6 +316,7 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
   function reset(starter) {
     const old = game.snapshot()
     game.reset(state.coast, starter)
+    state.camera = 'normal'
     select('sand')
     remember(old)
     ui.toast(starter ? '示例沙堡已恢复' : '沙滩准备好了')
@@ -176,7 +340,13 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       }
     } else game.reset(index, !index || index === 3)
     game.resetView(read('view' + index))
+    state.camera = game.view.low ? 'shore' : game.view.pitch >= 1.47 ? 'top' : 'normal'
     select(index === 3 ? 'water' : 'sand')
+    if (game.view.low) {
+      state.moving = true
+      cursor()
+      ui.options()
+    }
     applyPrefs()
     sync()
   }
@@ -205,13 +375,54 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     state.moving = false
     cursor()
     state.tool = tool
+    state.special = null
+    selection = []
+    state.count = 0
+    state.pasting = false
+    game.outline([])
+    if (tool === 'group') ui.toast('拖出一个方框，选中里面的建筑')
     state.angle = 0
     if (tool === 'water') state.water = 'boat'
     ui.options()
     game.hidePreview()
     if (hover) showPreview(hover)
   }
+  function selectedSpecs() {
+    return selection.map((o) => o.userData.spec)
+  }
+  function placeGroup(p, rotating = false) {
+    if (!selection.length || selection.some((o) => !o.parent)) {
+      select('group')
+      return
+    }
+    const specs = transformGroup(selectedSpecs(), p, state.angle, game.beach)
+    const existing = game.items()
+    if (specs.some((s) => (rotating ? outside(s) : blocked(s, existing)))) {
+      ui.toast('这里放不下整组建筑，换个位置吧')
+      return
+    }
+    const before = game.snapshot()
+    if (rotating) selection.slice().reverse().forEach(game.remove)
+    const copies = specs.map(game.add)
+    if (rotating) {
+      selection = copies
+      state.angle = 0
+    }
+    game.outline(copies)
+    game.disturb(p.x, p.z)
+    game.puff(copies[0].position, 22)
+    sound.play('build')
+    remember(before)
+  }
   function rotate() {
+    if (state.tool === 'group') {
+      if (!selection.length) return
+      state.angle += Math.PI / 12
+      if (!state.pasting) placeGroup(pivot(selectedSpecs()), true)
+      else if (hover) showPreview(hover)
+      else ui.toast('副本旋转 ' + (Math.round((state.angle * 180) / Math.PI) % 360) + '°', 900)
+      return
+    }
     if (!['tower', 'wall', 'decor', 'gate', 'water'].includes(state.tool)) return
     state.angle = (state.angle + Math.PI / 12) % (Math.PI * 2)
     if (hover) showPreview(hover)
@@ -240,11 +451,15 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
   const radius = (p) => brushRadius(p.x, p.z, [0.55, 1.02, 1.65][state.radius])
   const size = () => [0.7, 1, 1.36][state.scale]
   function active() {
+    if (state.special) return state.special[0]
     return state.tool === 'water' ? state.water : state.tool === 'smooth' ? state.grade : state.tool
   }
   function painting() {
-    return brushTools.has(state.tool) || active() === 'pour'
+    return (brushTools.has(state.tool) && active() !== 'fortify') || active() === 'pour'
   }
+  const spans = new Set([...spanTypes, 'wall', 'bridge', 'sluice'])
+  const interactiveTypes = new Set(['sluice', 'boat', 'chest', 'pump', 'flume', 'gauge', 'waterwheel'])
+  const canInteract = (s) => state.tool !== 'erase' && active() !== 'fortify' && interactiveTypes.has(s?.type)
   function placement(p, start) {
     const s = { x: p.x, z: p.z, size: size(), rotation: state.angle, type: active(), variant: 0 }
     if (s.type === 'boat') {
@@ -252,27 +467,18 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       s.variant = state.chest ? 1 + (game.items().filter((o) => o.type === 'boat').length % 2) : 0
       s.rotation = 2.62
     }
+    if (state.special) s.variant = state.special[3] || 0
     if (s.type === 'decor') {
       s.type = state.decor
       s.size = 1
-      if (
-        p.hit &&
-        ['flag', 'shell', 'flower', 'star'].includes(s.type) &&
-        ['keep', 'wall', 'gate', 'tower'].includes(p.hit.userData.spec.type)
-      ) {
-        s.x = p.point.x
-        s.z = p.point.z
-        s.support = { ...p.hit.userData.spec }
-        s.lift = Math.max(0, p.point.y - p.hit.position.y - 0.035)
-      }
     }
     if (s.type === 'tower') {
       if (state.tower === 3) s.type = 'keep'
       else s.variant = state.tower
     }
-    if (['wall', 'bridge', 'sluice'].includes(s.type)) {
+    if (spans.has(s.type)) {
       const across = s.type !== 'wall'
-      if (across) s.size = 1
+      if (across && !state.special) s.size = 1
       if (s.type === 'sluice') s.open = false
       s.length = across ? 4.5 : 2.9 * s.size
       if (start) {
@@ -280,47 +486,56 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
           dz = p.z - start.z
         const length = Math.hypot(dx, dz)
         if (length > 0.38) {
-          s.length = across ? Math.max(2, Math.min(10, length)) : Math.min(22, length)
+          s.length = across ? Math.max(2, Math.min(state.special ? 14 : 10, length)) : Math.min(22, length)
           s.rotation = -Math.atan2(dz, dx)
           s.x = start.x + (dx * 0.5 * s.length) / length
           s.z = start.z + (dz * 0.5 * s.length) / length
         }
       }
     }
-    // Set a fixed elevation on construction, so the tide can rise and
-    // fall independently. Bridges and sluices bring their own supports.
-    if (s.type !== 'boat' && !s.support) {
-      const beach = game.beach
-      const water = beach.water[beach.index(s.x, s.z)]
-      if (water > beach.foundation(s) + 0.02) s.deck = Math.max(0.22, water + 0.16)
-    }
-    return s
+    if (p.hit && (!start || !spans.has(s.type) || Math.hypot(start.x - p.x, start.z - p.z) < 0.38))
+      onRoof(s, p.hit, p.point)
+    return footing(s, game.beach)
   }
-  function blocked(s) {
-    return game
-      .items()
-      .some(
+  function outside(s) {
+    return (
+      Math.abs(s.x) + Math.abs((Math.cos(s.rotation) * (s.length || 0)) / 2) >= HALF ||
+      Math.abs(s.z) + Math.abs((Math.sin(s.rotation) * (s.length || 0)) / 2) >= HALF
+    )
+  }
+  function blocked(s, existing = game.items()) {
+    return (
+      outside(s) ||
+      existing.some(
         (o) =>
           o.type === s.type &&
           Math.hypot(o.x - s.x, o.z - s.z) < 0.07 &&
+          (o.tier || 0) === (s.tier || 0) &&
           Math.abs((o.lift || 0) - (s.lift || 0)) < 0.07 &&
           (s.type !== 'wall' || Math.abs(o.rotation - s.rotation) < 0.02),
       )
+    )
   }
   function showPreview(p) {
-    if (!p || ui.modal.open || space || state.moving) {
+    if (!p || p.sky || ui.modal.open || space || state.moving) {
       game.hidePreview()
       return
     }
     const hit = p.hit?.userData.spec
-    if (hit?.treasure || (state.tool !== 'erase' && ['sluice', 'boat', 'chest'].includes(hit?.type) && !drag)) {
+    if (state.tool === 'group') {
+      if (state.pasting) game.outline(selection, p, state.angle)
+      return
+    }
+    if (hit?.treasure || (canInteract(hit) && !drag)) {
       canvas.style.cursor = 'pointer'
       if (hit.type === 'sluice') game.hidePreview()
       else game.showRing(hit, hit.type === 'boat' ? 0.59 : 0.48)
       return
     }
     canvas.style.cursor = 'crosshair'
-    if (painting()) game.showRing(p, radius(p))
+    if (active() === 'fortify') game.showRing(hit || p, (hit?.size || 1) * 1.22)
+    else if (active() === 'leaves') game.showRing(p, 0.42)
+    else if (painting()) game.showRing(p, radius(p))
     else if (state.tool === 'erase') {
       const r = { keep: 1.64, tower: 1.08, palm: 0.7, wall: 0.75, gate: 1, rock: 0.6 }[hit?.type] || 0.42
       game.showRing(hit || p, r * (hit?.size || 1), true)
@@ -345,6 +560,16 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       sound.play('build')
       sound.play('water')
       ui.toast(s.open ? '水闸已关闭，看看上游的水位' : '水闸已开启')
+    } else if (s.type === 'gauge') {
+      ui.toast('当前水深 ' + (o.userData.level || 0).toFixed(2) + ' 米')
+      return
+    } else if (s.type === 'waterwheel') {
+      ui.toast('水车转速 ' + ((Math.abs(o.userData.speed) * 30) / Math.PI).toFixed(1) + ' 转 / 分')
+      return
+    } else if (s.type === 'flume' || s.type === 'pump') {
+      o.userData.spec = { ...s, enabled: s.enabled === false }
+      ui.toast((s.type === 'pump' ? '水泵' : '引水槽') + (s.enabled === false ? '已启动' : '已关闭'))
+      sound.play('water')
     } else if (s.type === 'boat') {
       o.userData.spec = { ...s, moored: !s.moored }
       game.ripple(s.x, s.z)
@@ -365,7 +590,19 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     remember(drag.before)
   }
   function place(p) {
-    if (state.tool === 'erase') {
+    if (p.sky) return
+    if (active() === 'leaves') {
+      if (game.scatter(p.x, p.z)) sound.play('water')
+      else ui.toast('点有水的地方撒叶子')
+      return
+    }
+    game.disturb(p.x, p.z)
+    if (active() === 'fortify') {
+      if (!game.fortify(p.hit)) return ui.toast('请点一下要加固的沙堡')
+      sound.play('sand')
+      game.puff(p.hit.position, 12)
+      ui.toast('地基已用湿沙压紧')
+    } else if (state.tool === 'erase') {
       if (!p.hit) {
         ui.toast('点一下要移除的建筑或装饰')
         return
@@ -397,7 +634,7 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       } else {
         game.puff(obj.position, 25)
         sound.play('build')
-        if (s.type === 'sluice') ui.toast('点水闸可以开关')
+        if (s.type === 'sluice') ui.toast('点按开关，上下拖动手轮调节开度')
       }
     }
     remember(drag.before)
@@ -462,6 +699,7 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
   }
   function cancel() {
     if (drag?.changed) game.load(drag.before)
+    ui.marquee()
     drag = gesture = hover = null
     pointers.clear()
     keys.clear()
@@ -477,6 +715,7 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     hover = null
     game.hidePreview()
     if (pointers.size === 2) {
+      ui.marquee()
       if (drag?.changed) game.load(drag.before)
       drag = null
       gesture = gestureState()
@@ -484,20 +723,44 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       return
     }
     const nav =
-      e.button === 2 || e.ctrlKey ? 'orbit' : space || e.button === 1 || e.shiftKey || state.moving ? 'pan' : null
+      e.button === 2 || e.ctrlKey
+        ? 'orbit'
+        : space || e.button === 1 || e.shiftKey || state.moving
+          ? 'pan'
+          : null
     if (nav) {
       const origin = position(e)
       drag = { mode: nav, origin, anchor: game.anchorAt(origin), moved: false }
       canvas.style.cursor = 'grabbing'
       return
     }
+    if (state.tool === 'group' && !state.pasting) {
+      drag = { mode: 'box', origin: position(e) }
+      ui.marquee(drag.origin, drag.origin)
+      return
+    }
     const start = pick(e)
+    if (start.sky) return
+    if (start.water && state.time === 'glow') game.ripple(start.x, start.z, 1.1)
+    if (state.tool === 'group') {
+      drag = { mode: 'paste' }
+      return
+    }
     const star = start.hit?.userData.spec.treasure
     const target = start.hit?.userData.spec
-    const interactive = state.tool !== 'erase' && ['sluice', 'boat', 'chest'].includes(target?.type)
+    const interactive = canInteract(target)
     const mode = star ? 'star' : interactive ? 'interact' : painting() ? 'brush' : 'place'
     const now = performance.now()
-    drag = { mode, start, last: start, point: start, before: game.snapshot(), next: now + 185 }
+    drag = {
+      mode,
+      start,
+      last: start,
+      point: start,
+      before: game.snapshot(),
+      next: now + 185,
+      origin: position(e),
+      aperture: target?.aperture ?? Number(!!target?.open),
+    }
     if (mode === 'brush') {
       drag.waiting = true
       if (e.pointerType !== 'touch') firstTouch()
@@ -505,7 +768,9 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     } else if (mode === 'place') showPreview(start)
   })
   function dragPoint(e) {
-    if (drag.mode === 'brush' || ['wall', 'bridge', 'sluice'].includes(active())) {
+    if (spans.has(active()) && Math.hypot(e.clientX - drag.origin.x, e.clientY - drag.origin.y) < 5)
+      return drag.start
+    if (drag.mode === 'brush' || spans.has(active())) {
       return game.pick(e.clientX, e.clientY, 'ground', drag.start.water?.y ?? drag.start.y)
     }
     return pick(e)
@@ -523,22 +788,57 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       if (pointers.size !== 2) return
       const next = gestureState()
       next.anchor = gesture.anchor
-      game.moveAnchor(gesture.anchor, next, next.d / gesture.d, next.angle - gesture.angle)
+      game.moveAnchor(gesture.anchor, next, next.d / gesture.d, next.angle - gesture.angle, gesture)
       gesture = next
       return
     }
     if (!drag) return
+    if (drag.mode === 'box') return ui.marquee(drag.origin, position(e))
+    if (drag.mode === 'paste') return showPreview(pick(e))
+    if (drag.mode === 'interact' && drag.start.hit.userData.spec.type === 'sluice') {
+      const dy = drag.origin.y - e.clientY
+      if (Math.abs(dy) >= 4 || drag.changed) {
+        const level = game.adjust(drag.start.hit, drag.aperture + dy / Math.min(120, innerHeight * 0.24))
+        drag.changed = true
+        ui.toast('水闸开度 ' + Math.round(level * 100) + '%', 850)
+      }
+      return
+    }
     if (drag.mode === 'orbit' || drag.mode === 'pan') {
       if (!drag.moved && Math.hypot(e.clientX - drag.origin.x, e.clientY - drag.origin.y) < 3) return
       drag.moved = true
-      if (drag.mode === 'pan') game.moveAnchor(drag.anchor, position(e))
-      else game.orbit(e.clientX - prev.x, e.clientY - prev.y)
+      if (drag.mode === 'pan') game.moveAnchor(drag.anchor, position(e), 1, 0, prev)
+      else {
+        game.orbit(e.clientX - prev.x, e.clientY - prev.y)
+        if (state.camera === 'top' && game.view.pitch < 1.47) {
+          state.camera = 'normal'
+          ui.clockControls()
+        }
+      }
       return
     }
+    if (
+      drag.mode === 'interact' &&
+      spans.has(active()) &&
+      ['waterwheel', 'gauge', 'pump', 'flume'].includes(drag.start.hit.userData.spec.type) &&
+      Math.hypot(e.clientX - drag.origin.x, e.clientY - drag.origin.y) > 8
+    )
+      drag.mode = 'place'
     if (drag.mode === 'star' || drag.mode === 'interact') return
-    const p = (drag.point = dragPoint(e))
+    const p = dragPoint(e)
+    if (p.sky) {
+      drag.offMap = true
+      game.hidePreview()
+      return
+    }
+    if (drag.offMap) {
+      drag.offMap = false
+      drag.last = p
+    }
+    drag.point = p
     if (drag.mode === 'brush') {
-      if (!drag.waiting || Math.hypot(p.x - drag.start.x, p.z - drag.start.z) > 0.07) stroke(p, performance.now())
+      if (!drag.waiting || Math.hypot(p.x - drag.start.x, p.z - drag.start.z) > 0.07)
+        stroke(p, performance.now())
     }
     showPreview(p)
   })
@@ -546,16 +846,34 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     if (!pointers.delete(e.pointerId)) return
     if (!pointers.size) gesture = null
     if (!drag) return
-    if (drag.mode === 'pan' || drag.mode === 'orbit') {
+    if (drag.mode === 'box') {
+      ui.marquee()
+      selection = game.boxed(drag.origin, position(e))
+      state.count = selection.length
+      ui.options()
+      game.outline(selection)
+      if (!selection.length) ui.toast('没有选中建筑，试着框住建筑底部')
+    } else if (drag.mode === 'paste') {
+      const p = pick(e)
+      if (!p.sky) placeGroup(p)
+    } else if (drag.mode === 'pan' || drag.mode === 'orbit') {
       if (!drag.moved) {
-        const { x, y, z } = game.anchorAt(drag.origin, true)
-        game.focus(x, z, y)
+        const { x, y, z, sky } = game.anchorAt(drag.origin, true)
+        if (!sky) {
+          if (state.time === 'glow') game.ripple(x, z, 1.1)
+          game.focus(x, z, y)
+        }
       }
     } else if (drag.mode === 'star') collect(drag.start.hit)
-    else if (drag.mode === 'interact') interact(drag.start.hit)
-    else if (drag.mode === 'place') place(dragPoint(e))
+    else if (drag.mode === 'interact') {
+      if (drag.changed) {
+        sound.play('water')
+        remember(drag.before)
+      } else interact(drag.start.hit)
+    } else if (drag.mode === 'place') place(dragPoint(e))
     else if (drag.mode === 'brush') {
-      stroke(dragPoint(e), 0)
+      const end = dragPoint(e)
+      if (!end.sky && !drag.offMap) stroke(end, 0)
       if (drag.changed) remember(drag.before)
     }
     drag = null
@@ -572,7 +890,10 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     (e) => {
       e.preventDefault()
       if (!drag && !gesture)
-        game.zoom(Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : e.deltaMode === 1 ? 0.033 : 0.00155)), position(e))
+        game.zoom(
+          Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : e.deltaMode === 1 ? 0.033 : 0.00155)),
+          position(e),
+        )
       if (!drag) {
         hover = pick(e)
         showPreview(hover)
@@ -586,6 +907,7 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     const k = e.key.toLowerCase()
     if (k === 'escape') {
       if (state.moving && !drag) travel()
+      if (!drag && state.tool === 'group') select('tower')
       cancel()
       return
     }
@@ -610,6 +932,8 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       game.hidePreview()
       return
     }
+    if (k === 'p') pause()
+    if (k === 'v') camera(state.camera === 'top' ? 'normal' : 'top')
     if (k === 'g') travel()
     if (k === 'm') ui.show('atlas')
     if (['+', '=', '-'].includes(k)) {
@@ -623,10 +947,7 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       game.hidePreview()
     }
     if (k === 'r') rotate()
-    if (k === 'f') {
-      game.resetView()
-      game.hidePreview()
-    }
+    if (k === 'f') camera('origin')
     if (k === 'h' || k === '?') ui.show('help')
     if (k >= '1' && k <= '9' && k.length === 1) select(tools[+k - 1][0])
   })
@@ -674,7 +995,7 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
     }
     requestFrame()
     const profile = profiles[state.profile]
-    const busy = t < activeUntil || drag || gesture || keys.size
+    const busy = (state.speed > 1 && !state.frozen) || t < activeUntil || drag || gesture || keys.size
     const dt = clock.sample(t, busy ? profile.active : profile.idle)
     if (dt === null) return
     if (shouldReduce?.(t, busy, state.profile === 0)) {
@@ -706,12 +1027,19 @@ export function startGame({ storage, xhs = false, shouldReduce, status, fail }) 
       saveAfter = 0
       saveView()
     }
-    if (drag?.mode === 'brush') {
+    if (drag?.mode === 'brush' && !drag.offMap) {
       if (drag.waiting && t >= drag.next - 95) firstTouch()
       if (t >= drag.next) stroke(drag.point, t)
     }
     game.tick(dt)
-    ui.setTide(game.tideStatus())
+    if (movie.recording) {
+      movie.tick(t)
+      if (!movie.recording) {
+        ui.clockControls()
+        ui.toast(movie.frames.length ? '录制结束，点摄像机回看' : '此设备未能录制画面')
+      }
+    }
+    ui.setTide(state.frozen ? '时间暂停' : game.tideStatus())
   }
 
   function draw(t) {

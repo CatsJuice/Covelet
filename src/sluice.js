@@ -215,19 +215,23 @@ export function buildSluice(spec, mobile = false) {
     panel = buildPanel(half, mobile),
     wheel = buildWheel(mobile)
   group.add(buildFrame(half, mobile), panel, wheel)
-  let target = spec.open ? 1 : 0,
+  let target = spec.aperture ?? Number(!!spec.open),
     phase = target
   function pose() {
-    const lift = phase * phase * (3 - 2 * phase)
+    const lift = phase
     panel.position.y = 2.16 * lift
     wheel.rotation.y = -3.5 * PI * lift
+  }
+  group.userData.setAperture = (value) => {
+    phase = target = value
+    pose()
   }
   group.userData.setOpen = (open) => {
     target = open ? 1 : 0
   }
   group.userData.tick = (dt) => {
     if (phase === target || !(dt > 0)) return false
-    phase = T.MathUtils.clamp(phase + (Math.sign(target - phase) * dt) / 0.96, 0, 1)
+    phase += T.MathUtils.clamp(target - phase, -dt / 0.96, dt / 0.96)
     pose()
     return true
   }

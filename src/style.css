@@ -1027,3 +1027,170 @@ dd {
     padding: 0 5px;
   }
 }
+
+#timebar {
+  position: absolute;
+  top: calc(100% + 13px);
+  right: 0;
+  display: flex;
+  align-items: center;
+  padding: 4px;
+}
+#timebar button {
+  width: 39px;
+  height: 34px;
+  border-radius: 22px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+#timebar #speed {
+  width: 43px;
+}
+#timebar i {
+  height: 18px;
+  border-right: 1px solid #d8d0ba;
+  margin: 0 3px;
+}
+#timebar svg {
+  width: 20px;
+  height: 20px;
+}
+#timebar button[aria-pressed='true'] {
+  color: #fff;
+  background: var(--teal);
+}
+#studio.recording {
+  background: #f1734d;
+  color: white;
+}
+#weather {
+  color: #ca8031;
+}
+.choices .more {
+  background: #e0f2ec;
+  color: #15766c;
+  gap: 3px;
+}
+.choices .chip svg {
+  width: 15px;
+  height: 15px;
+}
+.choices b {
+  font-size: 13px;
+  white-space: nowrap;
+  margin: 0 8px;
+}
+#marquee {
+  position: fixed;
+  border: 2px dashed white;
+  background: #5be8c84d;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px #118571;
+}
+.catalog {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-gap: 8px;
+}
+.catalog button {
+  display: block;
+  text-align: left;
+  white-space: normal;
+  background: #eee9d9;
+  border-radius: 18px;
+  padding: 11px 13px;
+}
+.catalog b {
+  color: var(--teal);
+}
+.catalog small, .slot small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.42;
+  color: #627370;
+}
+.catalog button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 2px var(--sea);
+  background: #e3f5e8;
+}
+.slot {
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.slot span {
+  margin-right: auto;
+}
+.slot button {
+  margin-left: 5px;
+  padding: 8px;
+  font-size: 13px;
+  border-radius: 14px;
+  background: #ede9d9;
+  color: var(--teal);
+}
+.slot button:disabled {
+  opacity: 0.45;
+}
+#blueprint {
+  width: 100%;
+  font-size: 14px;
+  padding: 8px;
+  color: var(--ink);
+  user-select: text;
+  -webkit-user-select: text;
+}
+#replay {
+  display: block;
+  width: 100%;
+  max-height: 48vh;
+  object-fit: contain;
+  background: #153f4a;
+  border-radius: 16px;
+}
+#modal[data-panel="replay"] {
+  width: min(680px, 90vw);
+}
+@media (hover: hover) {
+  #timebar button:not([aria-pressed='true']):hover {
+    color: var(--teal);
+    background: #eee9d9;
+  }
+}
+@media (max-width: 820px), (max-height: 510px) {
+  #timebar {
+    top: calc(100% + 15px);
+    padding: 3px;
+  }
+  #timebar button, #timebar #speed {
+    width: 32px;
+    height: 31px;
+    font-size: 12px;
+  }
+  #timebar svg {
+    width: 17px;
+    height: 17px;
+  }
+}
+@container (max-width: 340px) {
+  #timebar button {
+    width: 27px;
+  }
+}
+@media (max-width: 375px) {
+  .tuning button {
+    min-width: 34px;
+    font-size: 12px;
+    padding-inline: 4px;
+  }
+}
+@media (max-width: 540px) {
+  .water-tools .choices .chip {
+    padding-inline: 5px;
+    gap: 2px;
+  }
+  .water-tools .wave svg {
+    display: none;
+  }
+}

@@ -255,3 +255,24 @@
     margin-left: 0;
   }
 }
+
+.xhs-header #timebar {
+  position: static;
+  grid-column: 1 / -1;
+  grid-row: 3;
+  justify-self: end;
+  margin-right: var(--pad) !important;
+}
+.xhs-inline #timebar {
+  grid-row: 2;
+}
+.xhs #timebar button {
+  width: 32px;
+  height: 30px;
+}
+.xhs-header #toast {
+  top: calc(var(--header-height) + 100px);
+}
+.xhs-inline #toast {
+  top: calc(var(--header-height) + 56px);
+}

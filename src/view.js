@@ -105,7 +105,7 @@ export function setCamera(camera, view, f) {
   camera.aspect = f.aspect
   camera.fov = f.fov
   camera.position.set(view.x + f.sy * f.c * f.distance, f.eyeY, view.z + f.cy * f.c * f.distance)
-  camera.lookAt(view.x, view.y ?? LOOK_HEIGHT, view.z)
+  camera.lookAt(view.x, f.eyeY - f.distance * f.s, view.z)
   camera.updateProjectionMatrix()
   camera.updateMatrixWorld()
 }
@@ -124,5 +124,38 @@ export function centerView(view, x, z, aspect) {
       break
     view.pitch = min(MAX_PITCH, max(view.pitch, 0.8) + 0.11)
     view.zoom = min(MAX_ZOOM, view.zoom * 1.26)
+  }
+}
+
+// Near the surface some rays meet the sky. Bound the rendered terrain
+// independently of the four corner rays, which can now be horizontal.
+export function shorelineLens(view, f, beach) {
+  const t = view.low
+  const sy = Math.sin(view.yaw),
+    cy = Math.cos(view.yaw)
+  const distance = 1.28
+  const x = view.x + sy * distance,
+    z = view.z + cy * distance
+  const surface = Math.max(beach.height(x, z), beach.water[beach.index(x, z)])
+  const pitch = view.tilt ?? 0.115
+  const eyeY = surface + (view.altitude ?? 0.85)
+  const blend = (a, b) => a + (b - a) * t
+  const tangent = blend(f.tangent, 0.45)
+  const range = 29
+  return {
+    aspect: f.aspect,
+    height: blend(f.height, 7),
+    sy,
+    cy,
+    eyeY: blend(f.eyeY, eyeY),
+    tangent,
+    s: Math.sin(blend(view.pitch, pitch)),
+    c: Math.cos(blend(view.pitch, pitch)),
+    distance: blend(f.distance, distance / Math.cos(pitch)),
+    fov: (360 * Math.atan(tangent)) / Math.PI,
+    left: Math.min(-range, f.left),
+    right: Math.max(range, f.right),
+    top: Math.min(-range, f.top),
+    bottom: Math.max(range, f.bottom),
   }
 }

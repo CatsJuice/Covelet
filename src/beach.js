@@ -8,7 +8,7 @@ const mix = (a, b, t) => color(a).clone().lerp(color(b), t)
 const random = (seed) => () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296
 
 // Bake all the little pieces of each rigid part into one vertex-coloured mesh.
-class Batch {
+export class Batch {
   constructor(mobile = false) {
     this.mobile = mobile
   }
@@ -325,14 +325,16 @@ function palm(batch, variant, rand) {
   return {
     batch: crown,
     pivot: p,
-    animate(mesh, time) {
-      mesh.rotation.z = 0.028 * sin(time * 1.33 + phase) + 0.009 * cos(time * 2.71)
-      mesh.rotation.x = 0.014 * sin(time * 1.9 + phase)
+    animate(mesh, time, wind) {
+      const gust = wind * (0.21 + 0.08 * sin(time * 3.25 + phase))
+      const direction = mesh.parent.rotation.y + 0.34
+      mesh.rotation.z = 0.028 * sin(time * 1.33 + phase) + 0.009 * cos(time * 2.71) - gust * cos(direction)
+      mesh.rotation.x = 0.014 * sin(time * 1.9 + phase) + gust * sin(direction)
     },
   }
 }
 
-function shell(batch, variant) {
+export function shell(batch, variant) {
   const [base, tip] = [
     ['#f39767', '#ffd9b7'],
     ['#be7992', '#ffb8c7'],
@@ -491,7 +493,7 @@ function umbrella(batch, variant) {
   batch.oval(V(0, 2.313, 0), 0.084, 0.085, 0.084, '#ffde99')
 }
 
-function driftwood(batch, variant) {
+export function driftwood(batch, variant) {
   const pale = ['#deb582', '#ead4a7', '#bd8664'][variant]
   const a = V(-0.61, 0.081, -0.079),
     b = V(0.01, 0.065, 0.033),
@@ -573,7 +575,7 @@ function bridge(batch, length, variant, rand) {
       const r = end ? 0.084 : 0.066
       const post = (a, b, radius, c, top = c) =>
         batch.stem(V(x, y + a, z), V(x, y + b, z), radius, radius, c, 10, top)
-      post(end ? -0.41 : -0.115, 0.553, r, dark, mix(light, dark, 0.41))
+      post(-3.8, 0.553, r, dark, mix(light, dark, 0.41))
       post(0.552, 0.565, r * 0.9, '#efb875')
       post(0.355, 0.414, r + 0.006, wrap)
       post(0.42, 0.451, r + 0.011, '#deb16e')
@@ -881,7 +883,7 @@ export function createBeachKit(mobile = false) {
     roughness: 0.88,
     side: THREE.DoubleSide,
   })
-  let time = 0
+  let time = 0, wind = 0
 
   // The originals stay in the object tree for per-item picking and undo.
   // Batch rigid props, plus the simplified palms and stars in battery saver.
@@ -939,7 +941,7 @@ export function createBeachKit(mobile = false) {
   // Only live objects read the clock. Removed objects need no deregistration.
   class MovingPart extends THREE.Mesh {
     updateMatrix() {
-      this.animate?.(this, time)
+      this.animate?.(this, time, wind)
       super.updateMatrix()
     }
   }
@@ -961,14 +963,18 @@ export function createBeachKit(mobile = false) {
         mesh.scale.x = span / bucket
         if (pivot) mesh.position.copy(pivot)
         if (animate) mesh.animate = animate
-        mesh.castShadow = mesh.receiveShadow = true
+        // Crabs move every frame, while the terrain shadow map is cached.
+        // Life supplies their moving contact shadow together with the tracks.
+        mesh.castShadow = type !== 'crab'
+        mesh.receiveShadow = true
         group.add(mesh)
       }
       return group
     },
     syncInstances,
-    update(seconds) {
+    update(seconds, strength = 0) {
       time = seconds
+      wind = strength
     },
     dispose() {
       for (const { mesh } of batches.values()) {

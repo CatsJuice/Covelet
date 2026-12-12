@@ -13,7 +13,9 @@ import {
   SHELF,
   FAR_STEP,
 } from './grid.js'
-import { encodeDepth, restoreDepth, restorePairs, LEGACY_SIZE } from './storage.js'
+import {
+  encodeDepth, encodeRelief, encodeSilt, restoreDepth, restorePairs, restoreTerrainLayers, LEGACY_SIZE,
+} from './storage.js'
 export * from './grid.js'
 
 // X and Z are measured in beach units. Each cell stores its own sand height,
@@ -21,8 +23,28 @@ export * from './grid.js'
 export const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))
 export const mix = (a, b, t) => a + (b - a) * t
 const count = N * N
+const sparseLimit = 4096 * 2
 const { sin, cos, hypot } = Math
 const offsets = [1, -1, N, -N]
+// Height above the deck, fraction of the current that seeps through below it.
+const dams = {
+  stoneDam: [1, 0],
+  pileDam: [0.78, 0.28],
+  bagDam: [0.54, 0.06],
+}
+
+// A fast cut can widen into loose banks. At an occupied cell, scour the
+// footing from the water side without letting water pass through the wall.
+function scourBank(beach, flow, k, n, axis, side, power, channel) {
+  const { h, base, packed, barrier, water } = beach
+  if (flow.depth[n] || h[n] > water[k] + 0.32) return 0
+  if (!channel && !barrier[n] && h[n] <= base[n] + 0.003) return 0
+  const floor = Math.max(MIN_HEIGHT, barrier[n] ? h[k] - 0.45 : h[k], base[n] - 0.55)
+  const old = h[n]
+  if (old <= floor) return 0
+  h[n] = Math.max(floor, old - power * (1 - 0.96 * packed[n] / 255))
+  return (old - h[n]) * width[axis + side] / width[axis]
+}
 
 export const beaches = ['贝壳湾', '月牙滩', '双子屿', '洄湾河口']
 export function shoreHeight(x, z, coast) {
@@ -61,6 +83,12 @@ export class Beach {
   water = new Float32Array(count)
   reach = new Uint8Array(count)
   barrier = new Uint8Array(count)
+  controls = []
+  piers = []
+  rocks = new Float32Array(count)
+  sediment = new Float32Array(count)
+  transported = new Float32Array(count)
+  turbidity = new Float32Array(count)
   queue = new Int32Array(count)
 
   constructor(coast = 0) {
@@ -75,6 +103,10 @@ export class Beach {
         for (let i = 0; i < N; i++) this.base[j * N + i] = Math.max(-1.8, shoreHeight(AXIS[i], AXIS[j], coast))
     }
     this.barrier.fill(0)
+    this.controls.length = this.piers.length = 0
+    this.rocks.fill(0)
+    this.sediment.fill(0)
+    this.turbidity.fill(0)
     this.h.set(heights?.length === count ? heights : this.base)
     this.water.fill(DRY)
     if (pools?.length === count) this.water.set(pools)
@@ -113,6 +145,8 @@ export class Beach {
         if (q >= 1) continue
         const k = j * N + i,
           strength = (1 - q) ** 2 * (1 + q * 1.8) * force
+        if (this.water[k] > h[k] && mode !== 'press')
+          this.turbidity[k] = Math.min(1, this.turbidity[k] + strength * 1.4)
         if (mode === 'rake') {
           const cross = dx * sin(angle) - dz * cos(angle)
           const spacing = Math.max(0.32, r * 0.48, 2.5 * Math.max(width[i], width[j]))
@@ -156,7 +190,7 @@ export class Beach {
   foundation(s) {
     const y = this.height(s.x, s.z)
     const floor = Math.max(y, s.deck ?? MIN_HEIGHT)
-    if (!['wall', 'bridge', 'sluice'].includes(s.type)) return floor
+    if (!dams[s.type] && !['wall', 'bridge', 'archBridge', 'sluice'].includes(s.type)) return floor
     const dx = (cos(s.rotation) * s.length) / 2,
       dz = (-sin(s.rotation) * s.length) / 2
     const left = this.height(s.x + dx, s.z + dz),
@@ -170,13 +204,36 @@ export class Beach {
   // Removing a wall exposes the existing channel without refilling it with sand.
   setStructures(items) {
     this.barrier.fill(0)
+    this.controls.length = this.piers.length = 0
+    this.rocks.fill(0)
     for (const s of items) {
-      if (!['tower', 'keep', 'wall', 'gate', 'sluice'].includes(s.type)) continue
+      if (s.support) continue
+      const dam = dams[s.type]
       const size = s.size || 1
-      if (s.type === 'sluice' && s.open) continue
-      const wall = s.type === 'wall' || s.type === 'sluice'
-      if (s.deck == null && this.foundation(s) + (wall ? 1 : 2) * size < 0.12) continue
-      const radius = wall ? s.length / 2 + 0.52 * size : 1.8 * size
+      const rock = s.type === 'rock'
+      if (rock) this.piers.push({ x: s.x, z: s.z, radius: 0.36 * (s.size || 1), turn: 1 })
+      if (s.type === 'bridge' || s.type === 'archBridge') {
+        // Keep the space under the deck fully open. Only the submerged
+        // pilings shed wakes, at the same positions as the visible posts.
+        const wood = s.type === 'bridge'
+        const spans = wood ? Math.max(2, Math.round(s.length / 1.42)) : 1
+        const c = cos(s.rotation || 0), d = sin(s.rotation || 0)
+        for (let i = 0; i <= spans; i++) {
+          const u = (s.length - (wood ? 0.27 : 0.2 * size)) * (i / spans - 0.5)
+          for (const turn of [-1, 1]) {
+            const v = turn * 0.55 * size
+            this.piers.push({ x: s.x + c * u + d * v, z: s.z + c * v - d * u, radius: 0.12 * size, turn })
+          }
+        }
+        continue
+      }
+      if (!dam && !rock && !['tower', 'keep', 'wall', 'gate', 'sluice'].includes(s.type)) continue
+      const aperture = s.type === 'sluice' ? clamp(s.aperture ?? Number(!!s.open), 0, 1) : 0
+      if (aperture === 1) continue
+      const wall = dam || s.type === 'wall' || s.type === 'sluice'
+      const crest = dam ? this.foundation(s) + dam[0] * size : Infinity
+      if (!dam && !rock && s.deck == null && this.foundation(s) + (wall ? 1 : 2) * size < 0.12) continue
+      const radius = wall ? s.length / 2 + FAR_STEP * size : 1.8 * size
       const x0 = clamp(Math.floor(grid(s.x - radius)), 1, N - 2)
       const x1 = clamp(Math.ceil(grid(s.x + radius)), 1, N - 2)
       const z0 = clamp(Math.floor(grid(s.z - radius)), 1, N - 2)
@@ -202,6 +259,24 @@ export class Beach {
             z = AXIS[j] - s.z
           const u = Math.abs(x * c - z * d) / size,
             v = Math.abs(z * c + x * d) / size
+          const k = j * N + i
+          if (rock) {
+            const distance = Math.abs(Math.sqrt(u * u + v * v) - 0.4)
+            if (distance < 0.21) this.rocks[k] = Math.max(this.rocks[k], size * (1 - distance / 0.21))
+            continue
+          }
+          if (aperture || dam) {
+            // Cut only the intersected faces. Each drop crosses a gate once,
+            // regardless of the world-grid spacing or angle of the sill.
+            const side = z * c + x * d
+            const along = x * c - z * d
+            const leak = dam ? dam[1] : aperture
+            if ((side < 0) !== (side + edge[i] * d < 0) && Math.abs(along - side * c / d) <= s.length / 2)
+              this.controls.push({ k, stride: 1, crest, leak })
+            if ((side < 0) !== (side + edge[j] * c < 0) && Math.abs(along + side * d / c) <= s.length / 2)
+              this.controls.push({ k, stride: N, crest, leak })
+            continue
+          }
           // A thin or angled sluice must cover a connected line on coarse sand.
           // Project half a cell onto its normal to catch gaps between samples.
           const cellX = Math.max(edge[i - 1], edge[i]),
@@ -265,20 +340,83 @@ export class Beach {
   }
 
   weather(dt, flow, erode, dusk) {
+    if (dt <= 0) return false
     let changed = false
-    const { wet, h, base, packed } = this
+    const { wet, h, base, packed, water, sediment, transported, turbidity } = this
+    const { depth, vx, vz, east, south } = flow
+    const drying = dt * (dusk ? 0.014 : 0.048)
+    const clear = Math.exp(-dt * 0.52)
+    if (erode) transported.fill(0)
     for (let k = 0; k < count; k++) {
-      const depth = flow.depth[k]
-      if (depth < 0.005) {
-        if (wet[k] > 0) wet[k] = Math.max(0, wet[k] - dt * (dusk ? 0.012 : 0.036))
-        continue
+      const d = depth[k]
+      if (d > 0.005) wet[k] = 1
+      else if (wet[k] > 0) wet[k] = Math.max(0, wet[k] - drying * (1 - packed[k] / 510))
+      if (turbidity[k]) turbidity[k] = turbidity[k] < 0.001 ? 0 : turbidity[k] * clear
+      if (!erode || (!sediment[k] && (d <= 0.005 || d > 0.86))) continue
+
+      const speed = Math.sqrt(vx[k] ** 2 + vz[k] ** 2)
+      let load = sediment[k]
+      const old = h[k]
+      // Loose heaps wash away readily. Faster currents scour the native bed
+      // and the sides of a cut, down to a firmer layer below the sand.
+      if (d > 0.005 && d <= 0.86 && load < d * 0.13) {
+        const loose = old > base[k] + 0.003
+        const channel = old < base[k] - 0.15
+        const rate = loose ? 0.004 + 0.024 * speed
+          : channel ? 0.023 * Math.max(0, speed - 0.76)
+          : 0.012 * Math.max(0, speed - 1.43)
+        const floor = Math.max(MIN_HEIGHT, base[k] - (loose ? 0 : channel ? 1.5 : 0.075))
+        if (rate && old > floor) {
+          h[k] = Math.max(floor, old - dt * rate * (1 - 0.96 * packed[k] / 255))
+          load += old - h[k]
+        }
+        if (d > 0.04 && speed > 0.78) {
+          const alongX = Math.abs(vx[k]) > Math.abs(vz[k])
+          const axis = alongX ? Math.floor(k / N) : k % N
+          const stride = alongX ? N : 1
+          const power = dt * 0.022 * (speed - 0.78)
+          let bank = 0
+          if (axis > 0) bank += scourBank(this, flow, k, k - stride, axis, -1, power, channel)
+          if (axis < N - 1) bank += scourBank(this, flow, k, k + stride, axis, 1, power, channel)
+          if (bank) {
+            changed = true
+            load += bank
+          }
+        }
       }
-      wet[k] = 1
-      if (erode && depth < 0.48 && h[k] > base[k] + 0.003) {
-        const speed = Math.min(1.6, Math.abs(flow.vx[k]) + Math.abs(flow.vz[k]))
-        h[k] = Math.max(base[k], h[k] - dt * (0.005 + 0.023 * speed) * (1 - (0.9 * packed[k]) / 255))
+      if (!load) continue
+      // Settle in slow bends, at the foot of a fan, or as a pool dries.
+      const settle = d < 0.005 ? 1 : Math.min(1, dt * (0.024 + 1.45 * Math.max(0, 0.7 - speed)))
+      const before = h[k]
+      h[k] = Math.min(MAX_HEIGHT, before + load * settle)
+      load = Math.max(0, load - (h[k] - before))
+      if (old !== h[k]) {
+        if (d > 0) water[k] = h[k] + d
         changed = true
       }
+      if (d < 0.005 || load < 1e-7) {
+        transported[k] += load
+        continue
+      }
+      turbidity[k] = Math.max(turbidity[k], Math.min(1, 5 * load / d))
+      // Suspended sand follows the same signed face discharges as water.
+      // Correct for unlike cell widths on either side of a resolution seam.
+      const i = k % N, j = Math.floor(k / N)
+      const right = i < N - 1 ? Math.max(0, east[k]) / width[i] : 0
+      const left = i ? Math.max(0, -east[k - 1]) / width[i] : 0
+      const down = j < N - 1 ? Math.max(0, south[k]) / width[j] : 0
+      const up = j ? Math.max(0, -south[k - N]) / width[j] : 0
+      const out = right + left + down + up
+      const carry = out ? load * Math.min(dt / d, 1 / out) : 0
+      if (right) transported[k + 1] += carry * right * width[i] / width[i + 1]
+      if (left) transported[k - 1] += carry * left * width[i] / width[i - 1]
+      if (down) transported[k + N] += carry * down * width[j] / width[j + 1]
+      if (up) transported[k - N] += carry * up * width[j] / width[j - 1]
+      transported[k] += Math.max(0, load - carry * out)
+    }
+    if (erode) {
+      this.sediment = transported
+      this.transported = sediment
     }
     return changed
   }
@@ -288,21 +426,30 @@ export class Beach {
     const edits = [],
       pools = [],
       hard = []
+    let suspended = false
     for (let i = 0; i < count; i++) {
-      if (Math.abs(this.h[i] - this.base[i]) > 0.0005) edits.push(i, Math.round(this.h[i] * 1000))
+      if (edits.length <= sparseLimit && Math.abs(this.h[i] - this.base[i]) > 0.0005)
+        edits.push(i, Math.round(this.h[i] * 1000))
       if (this.packed[i]) hard.push(i, this.packed[i])
+      if (this.sediment[i] > 0.00005) suspended = true
       if (!flow && !this.reach[i] && this.water[i] > this.h[i]) pools.push(i, Math.round(this.water[i] * 1000))
     }
     const result = { gridSize: N, coast: this.coast, edits, pools }
     if (hard.length) result.hard = hard
+    if (suspended) result.silt = encodeSilt(this.sediment)
+    if (edits.length > sparseLimit) {
+      result.relief = encodeRelief(this.h, this.base)
+      result.edits = []
+    }
     if (flow) result.liquid = encodeDepth(flow.depth)
     return result
   }
 
-  decode({ coast, edits, pools = [], items = [], tideTime = 0, liquid, hard = [], gridSize = LEGACY_SIZE }) {
+  decode({ coast, edits, pools = [], items = [], tideTime = 0, liquid, hard = [], relief, silt, gridSize = LEGACY_SIZE }) {
     this.reset(coast)
     restorePairs(this.h, edits, gridSize, 1000)
     restorePairs(this.packed, hard, gridSize, 1)
+    if (gridSize === N) restoreTerrainLayers(this, { relief, silt })
     this.setStructures(items)
     if (!liquid || gridSize !== N) {
       // Initialise the new outer ocean before overlaying the saved inner depths.

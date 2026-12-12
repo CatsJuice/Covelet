@@ -435,6 +435,8 @@ function pennantGeometry(width, height, offset, mobile) {
 
 export function createCastleKit(sandMaterial, mobile = false) {
   const clock = { value: 0 }
+  const wind = { value: 0 }
+  let last = 0
   const poleMaterial = new THREE.MeshStandardMaterial({ color: 0xab5e30, roughness: 0.84 })
   const cloth = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -443,21 +445,31 @@ export function createCastleKit(sandMaterial, mobile = false) {
   })
   cloth.onBeforeCompile = (shader) => {
     shader.uniforms.beachTime = clock
+    shader.uniforms.beachWind = wind
     shader.vertexShader =
-      'uniform float beachTime;\n' +
+      'uniform float beachTime; uniform float beachWind;\n' +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
        float a = uv.x * 8.4 - beachTime * 3.8 + position.y;
-       transformed.z += uv.x * (0.10 * sin(a) + 0.042 * sin(a * 1.78));
-       transformed.y += uv.x * (0.045 * cos(a * 0.97) + 0.075 * sin(a * .45));
+       transformed.z += uv.x * (0.10 * sin(a) + 0.042 * sin(a * 1.78)) * (1. + .78 * beachWind);
+       transformed.y += uv.x * (0.045 * cos(a * 0.97) + 0.075 * sin(a * .45) + .08 * beachWind);
        transformed.x *= 1.0 + 0.037 * sin(a);
        vColor.rgb *= .975 + .166 * sin(a + 1.7);`,
       )
   }
 
+  // Weather pushes every pennant in the same world direction, including
+  // flags on rotated buildings. Calm weather preserves the chosen bearing.
+  class Mast extends THREE.Group {
+    updateMatrix() {
+      const angle = -0.34 - (this.parent?.rotation.y ?? 0) - 0.21
+      this.rotation.y = 0.21 + Math.atan2(sin(angle), cos(angle)) * Math.max(0, (wind.value - 0.06) / 0.94)
+      super.updateMatrix()
+    }
+  }
   function flag(group, y, scale) {
-    const mast = new THREE.Group()
+    const mast = new Mast()
     mast.position.y = y
     mast.scale.setScalar(scale)
     mast.rotation.y = 0.21
@@ -504,8 +516,10 @@ export function createCastleKit(sandMaterial, mobile = false) {
   }
   return {
     build,
-    update(timeSeconds) {
-      clock.value = timeSeconds
+    update(timeSeconds, strength = 0) {
+      clock.value += (timeSeconds - last) * (1 + strength * 1.85)
+      last = timeSeconds
+      wind.value = strength
     },
     release(group) {
       group.traverse((o) => {
