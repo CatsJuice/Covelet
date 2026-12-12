@@ -8,6 +8,7 @@ import {
   offsetAt,
   setCamera,
   anchorView,
+  applyViewGesture,
   MIN_ZOOM,
   MAX_ZOOM,
   MIN_PITCH,
@@ -68,6 +69,19 @@ test('equal towers look larger in the foreground, and orbit holds the chosen foc
     setCamera(camera, v, fitView(v, 1.6))
     const p = new Vector3(-2, 0.3, 9).project(camera)
     assert.ok(Math.hypot(p.x, p.y) < 1e-10)
+  }
+})
+
+test('the beach turns in the same direction as a two-finger twist', () => {
+  const camera = new PerspectiveCamera()
+  for (const direction of [1, -1]) {
+    const view = { x: 0, y: 0, z: 0, pitch: 0.85, yaw: 0, zoom: 1 }
+    // A clockwise quarter turn takes a point on the right down the screen (negative NDC y).
+    applyViewGesture(view, 1, direction * Math.PI / 2)
+    setCamera(camera, view, fitView(view, 390 / 844))
+    const point = new Vector3(2, 0, 0).project(camera)
+    assert.ok(Math.abs(point.x) < 1e-9)
+    assert.equal(Math.sign(point.y), -direction)
   }
 })
 

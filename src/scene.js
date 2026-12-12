@@ -4,7 +4,7 @@ import { buildSluice } from './sluice.js'
 import { createReef } from './reef.js'
 import * as T from 'three'
 import { Beach, tideAt, clamp, HALF, MAX_HEIGHT, MIN_HEIGHT } from './terrain.js'
-import { fitView, centerView, LOOK_HEIGHT, offsetAt, anchorView, setCamera } from './view.js'
+import { fitView, centerView, LOOK_HEIGHT, offsetAt, anchorView, applyViewGesture, setCamera } from './view.js'
 import { createCoast } from './coast.js'
 import { createCastleKit, starterCastle } from './castle.js'
 import { createBeachKit } from './beach.js'
@@ -271,8 +271,7 @@ export function createScene(canvas, profile = profiles[2], onResize = () => {}) 
   }
   function moveAnchor(anchor, pixel, scale = 1, turn = 0) {
     homeView = false
-    view.zoom *= scale
-    view.yaw -= turn
+    applyViewGesture(view, scale, turn)
     updateCamera(anchor, pixel)
   }
   function zoom(factor, pixel) {

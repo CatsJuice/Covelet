@@ -88,6 +88,12 @@ export function fitView(view, aspect) {
   return f
 }
 
+export function applyViewGesture(view, scale, turn) {
+  view.zoom *= scale
+  // Screen Y points down, so a clockwise twist and clockwise scene motion both use positive angles.
+  view.yaw += turn
+}
+
 export function anchorView(view, f, anchor, nx, ny) {
   const delta = offsetAt(f, nx, ny, anchor.y)
   view.x = anchor.x - delta.x
