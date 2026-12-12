@@ -571,6 +571,16 @@ p:last-child {
   width: 100%;
   margin-top: 10px;
 }
+.settings-links {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+.settings-links .soft {
+  width: auto;
+  flex: 1 0 auto;
+  padding-inline: 8px;
+}
 .setting {
   justify-content: space-between;
   padding: 9px 1px;

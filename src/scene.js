@@ -1,4 +1,4 @@
-import { Flow } from './flow.js'
+import { Flow, waterStep } from './flow.js'
 import { deltaScene } from './estuary.js'
 import { buildSluice } from './sluice.js'
 import { createReef } from './reef.js'
@@ -8,6 +8,7 @@ import { fitView, centerView, LOOK_HEIGHT, offsetAt, anchorView, setCamera } fro
 import { createCoast } from './coast.js'
 import { createCastleKit, starterCastle } from './castle.js'
 import { createBeachKit } from './beach.js'
+import { pixelRatio, profiles, waterSteps } from './performance.js'
 
 const { cos, sin, abs, max, min } = Math
 const castleTypes = new Set(['tower', 'wall', 'keep', 'gate', 'flag'])
@@ -107,8 +108,8 @@ function startingProps(beach, starter) {
   return list
 }
 
-export function createScene(canvas) {
-  const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
+export function createScene(canvas, profile = profiles[2], onResize = () => {}) {
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true })
   renderer.setClearColor(0x2096c1)
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = T.PCFShadowMap
@@ -128,7 +129,7 @@ export function createScene(canvas) {
   const hemi = new T.HemisphereLight(0xe4efff, 0xfec4a7, 1.72)
   const light = new T.DirectionalLight(0xfff2dc, 2.14)
   light.castShadow = true
-  light.shadow.mapSize.set(2048, 2048)
+  light.shadow.mapSize.set(profile.shadow, profile.shadow)
   Object.assign(light.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 1, far: 47 })
   light.shadow.radius = 2.3
   light.shadow.normalBias = 0.016
@@ -206,18 +207,28 @@ export function createScene(canvas) {
     const width = canvas.clientWidth,
       height = canvas.clientHeight
     if (!width || !height) return
-    const ratio = min(window.devicePixelRatio, 2, Math.sqrt(4700000 / (width * height)))
+    const ratio = pixelRatio(profile, width, height, window.devicePixelRatio)
     if (renderWidth === width && renderHeight === height && renderer.getPixelRatio() === ratio) return
     renderWidth = width
     renderHeight = height
     if (homeView) Object.assign(view, homePosition())
     renderer.setDrawingBufferSize(width, height, ratio)
     updateCamera()
+    onResize()
   }
   resize()
   // WebKit sometimes commits the final CSS size after the window resize event.
   new ResizeObserver(resize).observe(canvas)
   window.addEventListener('resize', resize)
+  function setProfile(next) {
+    if (profile === next) return
+    profile = next
+    light.shadow.map?.dispose()
+    light.shadow.map = null
+    light.shadow.mapSize.set(profile.shadow, profile.shadow)
+    renderer.shadowMap.needsUpdate = true
+    resize()
+  }
   function resetView(saved) {
     homeView = !saved || !['yaw', 'pitch', 'x', 'y', 'z', 'zoom'].every((k) => Number.isFinite(saved[k]))
     Object.assign(view, homeView ? homePosition() : saved)
@@ -281,6 +292,7 @@ export function createScene(canvas) {
   }
 
   const objects = new T.Group()
+  let contactsDirty = true
   scene.add(objects)
   const items = () => objects.children.map((o) => o.userData.spec)
   // A water placement owns its footing. It comes away with the object
@@ -342,10 +354,12 @@ export function createScene(canvas) {
     o.userData.spec = s
     align(o, s)
     objects.add(o)
+    contactsDirty = true
     return o
   }
   function remove(o) {
     objects.remove(o)
+    contactsDirty = true
     const removed = o.userData.spec
     if (castleTypes.has(removed.type)) {
       for (const child of objects.children) {
@@ -373,6 +387,7 @@ export function createScene(canvas) {
       flow.reset(level, settings.source)
       reef.reset()
       elapsed = 0
+      pendingErosion = false
       dirty = false
       surgeTime = -1
       sunlight(!!coast.uniforms.sunset.value)
@@ -380,7 +395,11 @@ export function createScene(canvas) {
     ocean.update(flow)
     ocean.invalidate()
     coast.uniforms.sea.value = level
-    coast.updateContacts(specs.filter((s) => s.type !== 'chest' || s.variant))
+    // Contact marks depend on object footprints, not the height of the sand.
+    if (initialize || contactsDirty) {
+      coast.updateContacts(specs.filter((s) => s.type !== 'chest' || s.variant))
+      contactsDirty = false
+    }
     renderer.shadowMap.needsUpdate = true
   }
   function releaseObjects() {
@@ -642,11 +661,8 @@ export function createScene(canvas) {
       }
     }
     const y = max(beach.height(x, z), beach.water[beach.index(x, z)]) + 0.026
-    o.position.set(
-      x,
-      o.position.y + (y - o.position.y) * min(1, dt * 9) + (depth > 0.03 ? 0.002 * sin(clock * 3.2) : 0),
-      z,
-    )
+    const bob = depth > 0.03 ? 0.012 * sin(clock * 3.2) : 0
+    o.position.set(x, o.position.y + (y + bob - o.position.y) * min(1, dt * 9), z)
     o.rotation.y = rotation
   }
 
@@ -680,7 +696,9 @@ export function createScene(canvas) {
   let clock = 0,
     surgeTime = -1,
     tideTime = 0,
-    elapsed = 0.2,
+    elapsed = 0,
+    pendingErosion = false,
+    terrainAt = 0,
     dirty = false
   const settings = { tide: true, erode: true, source: 1, swell: 1 }
   function tick(dt) {
@@ -691,26 +709,32 @@ export function createScene(canvas) {
       if (surgeTime > 6) surgeTime = -1
     }
     elapsed += dt
-    // Avoid subdividing a 33.4ms frame twice. Keep input responsive when
-    // the browser falls behind instead of growing a queue of physics steps.
-    const advance = elapsed >= 1 / 30 - 0.0001 || dirty
-    let eroded = false
-    if (advance) {
-      const step = min(elapsed, 1 / 30)
-      elapsed = min(1 / 30, max(0, elapsed - step))
-      if (dirty) beach.setStructures(items())
-      const pulse = surgeTime >= 0 ? 0.36 * sin((Math.PI * surgeTime) / 6) ** 2 : 0
-      const level = tideAt(tideTime) * (0.56 + 0.44 * settings.swell) + pulse
+    const steps = max(dirty ? 1 : 0, waterSteps(elapsed))
+    if (dirty) beach.setStructures(items())
+    for (let i = 0; i < steps; i++) {
+      // Carry fractional time across frames, including Safari's rounded
+      // timestamps. A brush can request a partial step for immediate feedback.
+      const step = dirty ? clamp(elapsed, 0, waterStep) : waterStep
+      elapsed -= step
+      const surge = surgeTime - elapsed
+      const pulse = surge >= 0 ? 0.36 * sin((Math.PI * surge) / 6) ** 2 : 0
+      const level =
+        tideAt(settings.tide ? tideTime - elapsed : tideTime) * (0.56 + 0.44 * settings.swell) + pulse
       coast.uniforms.sea.value = level
       flow.step(step, level, settings.source)
-      eroded = beach.weather(step, flow, settings.erode, !!coast.uniforms.sunset.value)
+      if (beach.weather(step, flow, settings.erode, !!coast.uniforms.sunset.value)) pendingErosion = true
     }
-    if (dirty || eroded || regionChanged) {
+    elapsed = min(waterStep, elapsed)
+    // Slow, sub-pixel erosion can share a mesh and shadow rebuild. Keep
+    // sculpting, new camera regions and snapshots immediate.
+    if (dirty || regionChanged || (pendingErosion && (clock - terrainAt >= 0.16 || !dt))) {
       coast.updateTerrain()
-      if (dirty || eroded) objects.children.forEach((o) => align(o, o.userData.spec))
+      if (dirty || pendingErosion) objects.children.forEach((o) => align(o, o.userData.spec))
+      pendingErosion = false
+      terrainAt = clock
       renderer.shadowMap.needsUpdate = true
     }
-    if (advance || regionChanged) ocean.update(flow)
+    if (steps || regionChanged) ocean.update(flow)
     dirty = regionChanged = false
     ocean.uniforms.swell.value = settings.swell + (surgeTime >= 0 ? 0.44 : 0)
     ocean.uniforms.rush.value = surgeTime >= 0 ? min(1, 6 - surgeTime) : 0
@@ -727,6 +751,19 @@ export function createScene(canvas) {
     }
     updateDust(dt)
     ocean.render(renderer, scene, camera, overlays)
+  }
+  function photo() {
+    hidePreview()
+    // Take one full-resolution shot without raising the cost of normal play.
+    const previous = profile
+    try {
+      setProfile(profiles[2])
+      tick(0)
+      return canvas.toDataURL('image/png')
+    } finally {
+      setProfile(previous)
+      if (previous !== profiles[2]) tick(0)
+    }
   }
   const snapshot = () => ({ ...beach.encode(flow), items: items(), tideTime, hunt: true })
   const sculpt = (mode, x, z, r, force, ...args) => {
@@ -759,6 +796,8 @@ export function createScene(canvas) {
     sunlight,
     sandTone,
     settings,
+    setProfile,
+    photo,
     tick,
     orbit,
     anchorAt,

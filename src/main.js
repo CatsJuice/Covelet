@@ -5,16 +5,20 @@ import { createScene } from './scene.js'
 import { createSound } from './sound.js'
 import { createHUD, tools, brushTools, normalizeUiScale } from './hud.js'
 import { beaches, mix } from './terrain.js'
+import { FrameClock, initialProfile, profiles } from './performance.js'
 
 if (import.meta.env.PROD && location.protocol !== 'file:' && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('离线缓存不可用', error))
 }
 
 const canvas = document.getElementById('game')
-const game = startScene()
+let frameId = null
+function requestFrame() {
+  if (frameId === null && !document.hidden) frameId = requestAnimationFrame(frame)
+}
 function startScene() {
   try {
-    return createScene(canvas)
+    return createScene(canvas, profiles[state.profile], requestFrame)
   } catch (error) {
     document.body.textContent = '海滩需要 WebGL 2 才能打开，请在浏览器里启用硬件加速后刷新。'
     throw error
@@ -55,10 +59,18 @@ const state = {
   audio: true,
   ...prefs,
   uiScale: normalizeUiScale(prefs.uiScale),
+  profile: initialProfile(
+    prefs.profile,
+    matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0,
+  ),
 }
+const game = startScene()
 const ui = createHUD(state, {
   click: () => sound.play('click'),
-  leave: () => game.hidePreview(),
+  leave: () => {
+    game.hidePreview()
+    requestFrame()
+  },
   undo: () => historyStep('undo'),
   redo: () => historyStep('redo'),
   home: () => {
@@ -83,13 +95,17 @@ const ui = createHUD(state, {
   wave: () => {
     const before = game.snapshot()
     game.wave()
+    activeUntil = performance.now() + 6000
     remember(before)
     sound.play('water')
     ui.toast('浪潮正从外海涌来')
   },
   tune: (key, value) => {
     state[key] = value
-    if (key === 'uiScale') savePrefs()
+    if (key === 'profile') {
+      game.setProfile(profiles[value])
+      savePrefs()
+    } else if (key === 'uiScale') savePrefs()
     else applyPrefs()
   },
   photo,
@@ -105,8 +121,8 @@ function write(key, value) {
   }
 }
 function savePrefs() {
-  const { coast, audio, tide, erode, dusk, source, swell, sandTone, uiScale } = state
-  write('prefs', { coast, audio, tide, erode, dusk, source, swell, sandTone, uiScale, mapRevision: 2 })
+  const { coast, audio, tide, erode, dusk, source, swell, sandTone, uiScale, profile } = state
+  write('prefs', { coast, audio, tide, erode, dusk, source, swell, sandTone, uiScale, profile, mapRevision: 2 })
 }
 function applyPrefs() {
   const { tide, erode, dusk, source, swell, sandTone } = state
@@ -231,11 +247,9 @@ document.addEventListener('pointerdown', wake, true)
 document.addEventListener('keydown', wake, true)
 
 function photo() {
-  game.hidePreview()
-  game.tick(0)
   const link = document.createElement('a')
   link.download = '潮汐小筑-' + beaches[state.coast] + '-' + Date.now() + '.png'
-  link.href = canvas.toDataURL('image/png')
+  link.href = game.photo()
   link.click()
   ui.flash()
   sound.play('photo')
@@ -648,14 +662,40 @@ window.addEventListener('blur', () => {
 })
 window.addEventListener('pagehide', save)
 
-let last = performance.now()
+const clock = new FrameClock()
+let activeUntil = 0
+function activity() {
+  activeUntil = Math.max(activeUntil, performance.now() + 1600)
+}
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown']) {
+  window.addEventListener(type, activity, { passive: true })
+}
+function resume() {
+  clock.reset()
+  if (frameId !== null) cancelAnimationFrame(frameId)
+  frameId = null
+  requestFrame()
+}
+document.addEventListener('visibilitychange', resume)
+window.addEventListener('pageshow', resume)
+ui.modal.addEventListener('close', resume)
 let seenView = 0,
   saveAfter = 0
 const pressed = (a, b) => Number(keys.has(a) || keys.has(b))
 function frame(t) {
-  const dt = Math.min((t - last) * 0.001, 0.12)
-  last = t
-  if (keys.size && !ui.modal.open && !drag && !gesture) {
+  frameId = null
+  if (document.hidden) return
+  if (ui.modal.open) {
+    // Render changes to settings or orientation once, then sleep until close.
+    game.tick(0)
+    return
+  }
+  requestFrame()
+  const profile = profiles[state.profile]
+  const busy = t < activeUntil || drag || gesture || keys.size
+  const dt = clock.sample(t, busy ? profile.active : profile.idle)
+  if (dt === null) return
+  if (keys.size && !drag && !gesture) {
     const right = pressed('d', 'arrowright') - pressed('a', 'arrowleft')
     const down = pressed('s', 'arrowdown') - pressed('w', 'arrowup')
     if (right || down) game.walk(right, down, dt)
@@ -673,6 +713,5 @@ function frame(t) {
   }
   game.tick(dt)
   ui.setTide(game.tideStatus())
-  requestAnimationFrame(frame)
 }
-requestAnimationFrame(frame)
+requestFrame()

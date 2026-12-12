@@ -66,10 +66,11 @@ void main(){
   vec2 slope=mix(sampleSlope(a,t),sampleSlope(b,t),blend);
   float disturbance=0.;
   for(int i=0;i<5;i++){
-    vec2 d=p-ripples[i].xy;
     float age=t-ripples[i].z;
+    if(age<0. || age>2.5)continue;
+    vec2 d=p-ripples[i].xy;
     float dr=length(d);
-    if(age<0. || age>2.5 || dr>4.)continue;
+    if(dr>4.)continue;
     float wave=dr-age*1.47;
     float ring=exp(-wave*wave*13.)*(1.-smoothstep(.05,2.5,age))*ripples[i].w;
     disturbance+=cos(26.*wave)*ring;
@@ -135,11 +136,14 @@ void main(){
 }
 `
 
+// Reserve a little room for panning. Shrink only after zooming in far
+// enough to release two blocks, to avoid reallocating at block boundaries.
+function capacity(length, current = 0) {
+  if (length <= current && current - length < 128) return current
+  return Math.min(N, Math.ceil(length / 64) * 64)
+}
+
 export function createOcean(beach, base, common, ground, region) {
-  const field = base.field.value
-  const flowData = new Uint8Array(N * N * 4)
-  const motion = new T.DataTexture(flowData, N, N)
-  motion.minFilter = motion.magFilter = T.LinearFilter
   const waterScene = new T.Scene()
   const mirrorCamera = new T.PerspectiveCamera()
   const mirrored = new T.WebGLRenderTarget(580, 360)
@@ -149,7 +153,7 @@ export function createOcean(beach, base, common, ground, region) {
   const rings = Array.from({ length: 5 }, () => new T.Vector4(0, 0, -10, 0))
   const uniforms = {
     ...base,
-    motionField: { value: motion },
+    motionField: { value: null },
     sceneCopy: { value: null },
     mirror: { value: mirrored.texture },
     mirrorMatrix: { value: new T.Matrix4() },
@@ -172,21 +176,51 @@ export function createOcean(beach, base, common, ground, region) {
   waterScene.add(sea)
   let nextRing = 0,
     copy = null,
+    hasWater = false,
     dirty = true,
     reflectionAt = -1
   function ripple(x, z, power = 1) {
     rings[nextRing++ % rings.length].set(x, z, base.clock.value, power)
   }
+  function fitTextures() {
+    const { x0, x1, z0, z1 } = region
+    const image = uniforms.field.value?.image
+    const width = capacity(x1 - x0 + 1, image?.width)
+    const height = capacity(z1 - z0 + 1, image?.height)
+    // The world origin lies in the middle of a texel on the odd-sized grid.
+    uniforms.fieldWindow.value.set(N / 2 - x0, N / 2 - z0, 1 / width, 1 / height)
+    if (image?.width === width && image.height === height) return
+
+    // Keep the uniform objects shared with the sand shader. Three.js needs
+    // a new texture when its dimensions change after the first upload.
+    uniforms.field.value?.dispose()
+    uniforms.motionField.value?.dispose()
+    const field = new T.DataTexture(
+      new Uint16Array(width * height * 4),
+      width,
+      height,
+      T.RGBAFormat,
+      T.HalfFloatType,
+    )
+    const motion = new T.DataTexture(new Uint8Array(width * height * 2), width, height, T.RGFormat)
+    field.minFilter = field.magFilter = motion.minFilter = motion.magFilter = T.LinearFilter
+    uniforms.field.value = field
+    uniforms.motionField.value = motion
+  }
   const half = T.DataUtils.toHalfFloat
   function update(flow) {
+    fitTextures()
     uniforms.river.value = beach.coast === 3 ? 1 : 0
     const { depth, vx, vz } = flow
     const { h, water, wet, packed } = beach
-    const f = field.image.data
+    const { data: f, width } = uniforms.field.value.image
+    const flowData = uniforms.motionField.value.image.data
     const { x0, x1, z0, z1 } = region
+    hasWater = false
     for (let row = z0; row <= z1; row++) {
       const end = row * N + x1
-      for (let i = row * N + x0, k = i * 4; i <= end; i++, k += 4) {
+      for (let i = row * N + x0, pixel = (row - z0) * width; i <= end; i++, pixel++) {
+        const k = pixel * 4
         const waterHere = depth[i] > 0.001
         let value = water[i]
         if (!waterHere) {
@@ -213,16 +247,19 @@ export function createOcean(beach, base, common, ground, region) {
           value = n ? sum / n : h[i] - 0.035
           f[k + 3] = n ? 0x3800 : 0
         } else f[k + 3] = 0x3c00
+        if (f[k + 3]) hasWater = true
         f[k] = half(h[i])
         f[k + 1] = half(wet[i] + packed[i] / 525)
         f[k + 2] = half(value)
-        flowData[k] = clamp(128 + vx[i] * 48, 0, 255)
-        flowData[k + 1] = clamp(128 + vz[i] * 48, 0, 255)
+        flowData[pixel * 2] = clamp(128 + vx[i] * 48, 0, 255)
+        flowData[pixel * 2 + 1] = clamp(128 + vz[i] * 48, 0, 255)
       }
     }
-    motion.needsUpdate = field.needsUpdate = true
+    uniforms.field.value.needsUpdate = true
+    if (hasWater) uniforms.motionField.value.needsUpdate = true
+    else dirty = true
   }
-  function render(renderer, scene, camera, overlays) {
+  function captureWaterInputs(renderer, scene, camera) {
     const clock = base.clock.value
     renderer.getDrawingBufferSize(size)
     if (!copy || size.x !== copy.image.width || size.y !== copy.image.height) {
@@ -230,7 +267,8 @@ export function createOcean(beach, base, common, ground, region) {
       copy = new T.FramebufferTexture(size.x, size.y)
       copy.magFilter = copy.minFilter = T.LinearFilter
       uniforms.sceneCopy.value = copy
-      mirrored.setSize(640, Math.min(940, Math.round((640 * size.y) / size.x)))
+      const width = Math.min(640, size.x)
+      mirrored.setSize(width, Math.min(940, Math.round((width * size.y) / size.x)))
       dirty = true
     }
     camera.getWorldDirection(look)
@@ -239,7 +277,6 @@ export function createOcean(beach, base, common, ground, region) {
       camera.projectionMatrix.elements[0] * 0.5,
       camera.projectionMatrix.elements[5] * 0.5,
     )
-    renderer.render(scene, camera)
     renderer.copyFramebufferToTexture(copy)
     if (dirty || clock - reflectionAt > 0.23) {
       reflectionAt = clock
@@ -266,8 +303,12 @@ export function createOcean(beach, base, common, ground, region) {
       for (const o of scene.children) if (o.userData.underwater) o.visible = true
       ground.visible = true
     }
+  }
+  function render(renderer, scene, camera, overlays) {
+    renderer.render(scene, camera)
+    if (hasWater) captureWaterInputs(renderer, scene, camera)
     renderer.autoClear = false
-    renderer.render(waterScene, camera)
+    if (hasWater) renderer.render(waterScene, camera)
     if (overlays.children.some((o) => o.visible)) renderer.render(overlays, camera)
     renderer.autoClear = true
   }

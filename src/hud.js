@@ -315,6 +315,11 @@ export function createHUD(state, actions) {
             value="${state.uiScale}" aria-valuetext="${state.uiScale}%">
           <output id="uiScaleValue" for="uiScale">${state.uiScale}%</output>
         </div>
+        ${segmented('画面模式', 'profile', [
+          [0, '省电'],
+          [1, '均衡'],
+          [2, '高清'],
+        ])}
         <div class="themes">
         <button data-dusk="0" aria-pressed="${!state.dusk}">${icon('sun')} 晴午</button>
         <button data-dusk="1" aria-pressed="${state.dusk}">${icon('sunset')} 晚霞</button></div>
@@ -347,8 +352,10 @@ export function createHUD(state, actions) {
         <button class="setting" role="switch" data-option="${k}" aria-checked="${state[k]}">${title}<span></span></button>`,
           )
           .join('')}
-        <button class="soft" data-action="where">切换或清空海滩</button>
-        <button class="soft" data-action="help">操作指南</button>`,
+        <div class="settings-links">
+          <button class="soft" data-action="where">切换或清空海滩</button>
+          <button class="soft" data-action="help">操作指南</button>
+        </div>`,
       )
     } else if (['empty', 'sample'].includes(which)) {
       const title = which === 'sample' ? '恢复示例场景' : '从空沙滩开始'

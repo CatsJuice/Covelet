@@ -46,6 +46,7 @@ function randomTexture() {
 
 const shared = /*glsl*/ `
 uniform sampler2D field;
+uniform vec4 fieldWindow;
 uniform sampler2D noiseMap;
 uniform float sea;
 uniform float clock;
@@ -53,7 +54,8 @@ varying vec3 wPos;
 vec2 fieldUv(vec2 p){
   vec2 center=clamp(p,vec2(-${CORE}.),vec2(${CORE}.));
   vec2 shelf=clamp(p,vec2(-${SHELF}.),vec2(${SHELF}.));
-  return (center/${STEP}+(shelf-center)/${OUTER_STEP}+(p-shelf)/${FAR_STEP})/${N}. + .5;
+  vec2 offset=center/${STEP}+(shelf-center)/${OUTER_STEP}+(p-shelf)/${FAR_STEP};
+  return (offset+fieldWindow.xy)*fieldWindow.zw;
 }
 float noise2d(vec2 p){
   vec2 f = fract(p);
@@ -66,8 +68,6 @@ float waves(vec2 p,float t) {
 `
 
 export function createCoast(scene, beach) {
-  const field = new T.DataTexture(new Uint16Array(N * N * 4), N, N, T.RGBAFormat, T.HalfFloatType)
-  field.minFilter = field.magFilter = T.LinearFilter
   const shadowCanvas = document.createElement('canvas')
   const shadowSize = 1536,
     density = shadowSize / SPAN
@@ -75,7 +75,8 @@ export function createCoast(scene, beach) {
   const ao = new T.CanvasTexture(shadowCanvas)
   ao.flipY = false
   const uniforms = {
-    field: { value: field },
+    field: { value: null },
+    fieldWindow: { value: new T.Vector4() },
     contact: { value: ao },
     noiseMap: { value: randomTexture() },
     clock: { value: 0 },

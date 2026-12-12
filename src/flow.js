@@ -17,7 +17,9 @@ const CANDIDATE = 1,
 // Limit the effective pipe depth, not the stored volume. This bounds the
 // pressure wave speed to 2.4 units/s, below the 2D CFL limit at 30 Hz.
 const pipeDepth = 0.32
-const maxStep = 1 / 30
+export const waterStep = 1 / 30
+const calmDrop = 0.018
+const calmFlux = 0.68
 
 // Signed discharge per unit width at the shared edge, positive toward b.
 // Only the column above the higher bed can pass through this edge.
@@ -28,12 +30,12 @@ function flux(previous, a, b, h, surface, depth, barrier, acceleration, drag) {
   const drop = surface[a] - surface[b]
   // In gently moving deep water neither braking nor the donor cap can
   // activate. Skip both clamps for the most frequent offshore case.
-  if (head >= pipeDepth && abs(drop) <= 0.018 && abs(previous) < 0.68) {
+  if (head >= pipeDepth && abs(drop) <= calmDrop && abs(previous) < calmFlux) {
     return previous * drag + acceleration * pipeDepth * drop
   }
   const push = acceleration * min(head, pipeDepth) * drop
   // Damp sharp bores at dam breaks without slowing smooth river currents.
-  const braking = min(0.65, acceleration * max(0, abs(drop) - 0.018))
+  const braking = min(0.65, acceleration * max(0, abs(drop) - calmDrop))
   const q = (previous * drag + push) / (1 + braking)
   // Prevent a moving sheet from launching across a newly raised bank.
   return q > 0 ? min(q, 2.8 * min(depth[a], head)) : max(q, -2.8 * min(depth[b], head))
@@ -171,6 +173,26 @@ export class Flow {
       const az = acceleration * invEdge[j]
       const iz = invWidth[j]
       for (let i = 0, k = j * N; i < N; i++, k++) {
+        // In calm deep water both forward edges take the linear flux path.
+        // With dt <= 1/30 and widths >= 1/8 each new flux is below .71:
+        // .68 + 18/30 * 8 * .32 * .018. Even four outward edges remove
+        // < .76 of depth, so a donor above .8 cannot need rescaling.
+        if (
+          dt <= waterStep &&
+          depth[k] > 0.8 &&
+          i < N - 1 &&
+          j < N - 1 &&
+          depth[k + 1] > 0.35 &&
+          depth[k + N] > 0.35 &&
+          max(abs(surface[k] - surface[k + 1]), abs(surface[k] - surface[k + N])) <= calmDrop &&
+          max(abs(east[k]), abs(south[k])) < calmFlux &&
+          (!i || east[k - 1] >= -calmFlux) &&
+          (!j || south[k - N] >= -calmFlux)
+        ) {
+          east[k] = east[k] * drag + acceleration * invEdge[i] * pipeDepth * (surface[k] - surface[k + 1])
+          south[k] = south[k] * drag + az * pipeDepth * (surface[k] - surface[k + N])
+          continue
+        }
         if (!depth[k] && (i === N - 1 || !depth[k + 1]) && (j === N - 1 || !depth[k + N])) {
           east[k] = south[k] = 0
           continue
@@ -226,7 +248,7 @@ export class Flow {
 
   step(dt, tide, sourceRate = 1) {
     if (dt === 0) this.mapTide()
-    const n = Math.ceil(dt / maxStep)
+    const n = Math.ceil(dt / waterStep)
     this.boundaries(tide, sourceRate)
     for (let i = 0; i < n; i++) {
       this.advance(dt / n, tide)
